@@ -1,12 +1,49 @@
 package dev.thumbnav.app.platform
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlayWakeRecoveryTest {
     private val recovery = OverlayWakeRecovery()
+
+    @Test
+    fun repeatedLockUnlockKeepsArtworkOnlyUntilKeyguardActuallyClears() {
+        repeat(3) { cycle ->
+            val time = cycle * 2_000L
+            assertEquals(OverlayMode.HIDDEN, sample(WakeSignal.SCREEN_OFF, time, on = false).gate.overlayMode(true))
+            val locked = sample(WakeSignal.SCREEN_ON, time + 20)
+            assertEquals(OverlayMode.ARTWORK_ONLY, locked.gate.overlayMode(true))
+            val early = sample(WakeSignal.USER_PRESENT, time + 60)
+            assertEquals(OverlayMode.ARTWORK_ONLY, early.gate.overlayMode(true))
+            val unlocked = sample(WakeSignal.RECHECK, time + 810, locked = false)
+            assertEquals(OverlayMode.INTERACTIVE, unlocked.gate.overlayMode(true))
+            assertNull(unlocked.nextCheckMs)
+        }
+    }
+
+    @Test
+    fun staleInteractiveModeCannotCommitMenuOrGestureWhenKeyguardIsShowing() {
+        val previouslyInteractive = OverlayMode.INTERACTIVE
+        val locked = screenGate(displayOn = true, interactive = true, keyguardShowing = true)
+        assertFalse(previouslyInteractive.permitsInteraction(locked))
+        assertFalse(OverlayMode.ARTWORK_ONLY.permitsInteraction(locked))
+        assertFalse(OverlayMode.ARTWORK_ONLY.permitsInteraction(ScreenGate.READY))
+        assertTrue(OverlayMode.INTERACTIVE.permitsInteraction(ScreenGate.READY))
+    }
+
+    @Test
+    fun dozeDisplayPreferenceAndUnknownKeyguardFailClosed() {
+        val doze = screenGate(displayOn = false, interactive = false, keyguardShowing = false)
+        assertEquals(OverlayMode.HIDDEN, doze.overlayMode(true))
+        assertEquals(OverlayMode.HIDDEN, ScreenGate.KEYGUARD_SHOWING.overlayMode(false))
+        assertEquals(OverlayMode.HIDDEN, ScreenGate.READY.overlayMode(false))
+        val unknown = screenGate(displayOn = true, interactive = true, keyguardShowing = null)
+        assertEquals(OverlayMode.HIDDEN, unknown.overlayMode(true))
+        assertFalse(OverlayMode.INTERACTIVE.permitsInteraction(unknown))
+    }
 
     @Test
     fun wakeWithMissingUserPresentRechecksUntilKeyguardClears() {

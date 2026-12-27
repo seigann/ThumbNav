@@ -75,12 +75,13 @@ internal class OverlayController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val displays = service.getSystemService(DisplayManager::class.java)
     private val power = service.getSystemService(PowerManager::class.java)
-    private val keyguard = service.getSystemService(KeyguardManager::class.java)
+    private val keyguard: KeyguardManager? = service.getSystemService(KeyguardManager::class.java)
     private val wakeRecovery = OverlayWakeRecovery()
 
     private var prefs by mutableStateOf(DefaultPrefs)
     private var loaded = false
     private var destroyed = false
+    private var mode by mutableStateOf(OverlayMode.HIDDEN)
     private var geometry: OverlayGeometry? = null
     private var docking: DockingLayout? = null
     private var landscape = false
@@ -102,7 +103,8 @@ internal class OverlayController(
     private var idle by mutableStateOf(false)
     private var deadlineMs: Long? = null
     private var settleAnimator: ValueAnimator? = null
-    private var menuVisible = false
+    private var menuSession: Any? = null
+    private val menuVisible get() = menuSession != null
     private var menuExpanded by mutableStateOf(false)
     private var menuApps by mutableStateOf(emptyList<AppChoice>())
     private var menuQuery: Job? = null
@@ -111,9 +113,11 @@ internal class OverlayController(
 
     private val tick = Runnable {
         deadlineMs = null
-        if (pointerId != MotionEvent.INVALID_POINTER_ID) accept(tracker.tick(SystemClock.uptimeMillis()))
+        if (pointerId != MotionEvent.INVALID_POINTER_ID && requireInteraction()) {
+            accept(tracker.tick(SystemClock.uptimeMillis()))
+        }
     }
-    private val dim = Runnable { idle = true }
+    private val dim = Runnable { if (requireInteraction()) idle = true }
     private val menuFallback = Runnable { completeMenu() }
     private val wakeCheck = Runnable { synchronize(WakeSignal.RECHECK) }
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -178,10 +182,8 @@ internal class OverlayController(
     fun configurationChanged() = synchronize()
 
     fun interrupt() {
-        settleAnimator?.cancel()
-        settleAnimator = null
-        cancelCapture()
-        completeMenu(runAction = false)
+        resetInteraction()
+        synchronize()
     }
 
     fun destroy() {
@@ -203,17 +205,20 @@ internal class OverlayController(
             nowMs = SystemClock.uptimeMillis(),
             displayOn = display?.state == Display.STATE_ON,
             interactive = power.isInteractive,
-            keyguardShowing = keyguard.isKeyguardLocked,
+            keyguardShowing = readKeyguard(),
             displayRequested = loaded && prefs.enabled,
         )
         handler.removeCallbacks(wakeCheck)
         wake.nextCheckMs?.let { handler.postAtTime(wakeCheck, it) }
 
+        val nextMode = wake.gate.overlayMode(loaded && prefs.enabled)
+        val modeChanged = mode != nextMode
+        mode = nextMode
         val unavailable = when {
             !loaded -> "overlay-preferences-loading"
             !prefs.enabled -> "overlay-disabled"
             wake.gate == ScreenGate.OFF -> "overlay-screen-off"
-            wake.gate == ScreenGate.KEYGUARD_SHOWING -> "overlay-keyguard-showing"
+            wake.gate == ScreenGate.UNKNOWN -> "overlay-keyguard-unknown"
             else -> null
         }
         if (unavailable != null) {
@@ -221,18 +226,30 @@ internal class OverlayController(
             clearWindows()
             return
         }
+        if (nextMode == OverlayMode.ARTWORK_ONLY) {
+            windows.hideInput()
+            if (modeChanged) {
+                resetInteraction()
+                placeVisual(restingCenter)
+                idle = true
+            }
+        } else if (signal == WakeSignal.SCREEN_OFF && !modeChanged) {
+            // A delayed screen-off delivery still invalidates the previous touch/menu session.
+            resetInteraction()
+            placeVisual(restingCenter)
+        }
         val geometryNow = windows.geometry()
         if (geometryNow.widthDp < prefs.touchDp || geometryNow.heightDp < prefs.touchDp) {
             diagnostics.gate("overlay-viewport-too-small")
             clearWindows()
             return
         }
-        diagnostics.gate("overlay-eligible")
+        diagnostics.gate(if (nextMode == OverlayMode.ARTWORK_ONLY) "overlay-keyguard-artwork" else "overlay-eligible")
         val landscapeNow = service.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val rotationNow = display?.rotation ?: -1
         val placement = if (landscapeNow) prefs.landscape else prefs.portrait
         val sameViewport = geometryNow == geometry && landscapeNow == landscape && rotationNow == rotation
-        if (sameViewport && placement == lastPlacement && prefs.touchDp == layoutTouchDp) return
+        val sameLayout = sameViewport && placement == lastPlacement && prefs.touchDp == layoutTouchDp
 
         val saved = pendingPosition
         val dragWrite = sameViewport && prefs.touchDp == layoutTouchDp &&
@@ -241,54 +258,80 @@ internal class OverlayController(
         if (dragWrite) {
             lastPlacement = placement
             pendingPosition = null
-            return
         }
+        if (!modeChanged && (sameLayout || dragWrite)) return
 
-        settleAnimator?.cancel()
-        settleAnimator = null
-        cancelCapture()
-        completeMenu(runAction = false)
-        windows.hidePreview()
-        pendingPosition = null
         val restoringWindows = geometry == null
-        this.geometry = geometryNow
-        landscape = landscapeNow
-        rotation = rotationNow
-        layoutTouchDp = prefs.touchDp
-        lastPlacement = placement
-        val updatedLayout = layout(geometryNow, placement)
-        docking = updatedLayout
-        restingCenter = updatedLayout.restore(
-            (placement.x * geometryNow.bounds.width() + geometryNow.bounds.left - geometryNow.safe.left) /
-                geometryNow.safe.width(),
-            (placement.y * geometryNow.bounds.height() + geometryNow.bounds.top - geometryNow.safe.top) /
-                geometryNow.safe.height(),
-        )
-        visualCenter = restingCenter
+        if (!sameLayout && !dragWrite) {
+            resetInteraction()
+            pendingPosition = null
+            geometry = geometryNow
+            landscape = landscapeNow
+            rotation = rotationNow
+            layoutTouchDp = prefs.touchDp
+            lastPlacement = placement
+            val updatedLayout = layout(geometryNow, placement)
+            docking = updatedLayout
+            restingCenter = updatedLayout.restore(
+                (placement.x * geometryNow.bounds.width() + geometryNow.bounds.left - geometryNow.safe.left) /
+                    geometryNow.safe.width(),
+                (placement.y * geometryNow.bounds.height() + geometryNow.bounds.top - geometryNow.safe.top) /
+                    geometryNow.safe.height(),
+            )
+            visualCenter = restingCenter
+        }
 
         try {
             windows.showBall(
                 artworkRect(geometryNow),
-                targetRect(geometryNow),
+                if (nextMode == OverlayMode.INTERACTIVE) targetRect(geometryNow) else null,
                 ::receive,
-                ::cancelCapture,
+                ::captureLost,
             ) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    FloatingBall(prefs, direction, phase == GesturePhase.DRAGGING, idle, pull.x, pull.y)
+                    FloatingBall(
+                        prefs, direction, phase == GesturePhase.DRAGGING, idle, pull.x, pull.y,
+                        passive = mode == OverlayMode.ARTWORK_ONLY,
+                    )
                 }
             }
             if (restoringWindows) diagnostics.event("overlay-restored-${signal.name.lowercase(Locale.ROOT)}")
-            touchActivityEnded()
-            updatePreview(BoundsPreviewRequest.placement.value)
+            if (nextMode == OverlayMode.INTERACTIVE) {
+                touchActivityEnded()
+                updatePreview(BoundsPreviewRequest.placement.value)
+            }
         } catch (_: WindowManager.BadTokenException) {
             diagnostics.event("ball-window-bad-token")
             geometry = null
-            service.message(R.string.overlay_unavailable)
+            if (nextMode == OverlayMode.INTERACTIVE) service.message(R.string.overlay_unavailable)
         } catch (_: WindowManager.InvalidDisplayException) {
             diagnostics.event("ball-window-invalid-display")
             geometry = null
-            service.message(R.string.overlay_unavailable)
+            if (nextMode == OverlayMode.INTERACTIVE) service.message(R.string.overlay_unavailable)
         }
+    }
+
+    private fun readKeyguard(): Boolean? {
+        val manager = keyguard ?: return null
+        return try {
+            manager.isKeyguardLocked || manager.isDeviceLocked
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalStateException) {
+            null
+        }
+    }
+
+    private fun canInteract(): Boolean {
+        if (destroyed || !loaded || !prefs.enabled || mode != OverlayMode.INTERACTIVE) return false
+        val displayOn = displays.getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_ON
+        return mode.permitsInteraction(screenGate(displayOn, power.isInteractive, readKeyguard()))
+    }
+
+    private fun requireInteraction(): Boolean {
+        if (canInteract()) return true
+        if (!destroyed && mode == OverlayMode.INTERACTIVE) synchronize()
+        return false
     }
 
     private fun layout(viewport: OverlayGeometry, placement: Placement): DockingLayout {
@@ -306,6 +349,7 @@ internal class OverlayController(
     }
 
     private fun receive(event: MotionEvent): Boolean {
+        if (!requireInteraction()) return false
         val viewport = geometry ?: run {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) diagnostics.event("touch-down-no-viewport")
             return false
@@ -397,6 +441,7 @@ internal class OverlayController(
         direction = next.direction?.slot
         pull = if (next.phase == GesturePhase.SWIPING && next.direction != null) rawOffset else DpOffset.Zero
         if (next.phase == GesturePhase.DRAGGING) {
+            if (!requireInteraction()) return
             if (previousPhase != GesturePhase.DRAGGING) haptic(HapticPulse.UNLOCK)
             docking?.let { placeVisual(it.drag(downCenter, next.offsetDp)) }
         } else if (direction != previousDirection && direction?.let(::isBound) == true) {
@@ -431,6 +476,7 @@ internal class OverlayController(
     }
 
     private fun settle(offset: DpOffset) {
+        if (!requireInteraction()) return
         val layout = docking ?: return
         val viewport = geometry ?: return
         val endpoint = layout.drag(downCenter, offset)
@@ -465,6 +511,7 @@ internal class OverlayController(
             duration = 255L
             interpolator = DecelerateInterpolator()
             addUpdateListener {
+                if (!requireInteraction()) return@addUpdateListener
                 val fraction = it.animatedFraction
                 placeVisual(
                     DpOffset(
@@ -491,11 +538,11 @@ internal class OverlayController(
     }
 
     private fun executeTouch(slot: Slot) {
-        touchBindings[slot]?.let(actions::execute)
+        if (requireInteraction()) touchBindings[slot]?.let(actions::execute)
     }
 
     private fun haptic(pulse: HapticPulse) {
-        if (prefs.haptics) service.pulse(pulse)
+        if (prefs.haptics && canInteract()) service.pulse(pulse)
     }
 
     private fun cancelCapture() {
@@ -507,32 +554,41 @@ internal class OverlayController(
         if (shouldDim) touchActivityEnded()
     }
 
+    private fun captureLost() {
+        cancelCapture()
+        if (mode == OverlayMode.INTERACTIVE && !canInteract()) synchronize()
+    }
+
     private fun touchActivityEnded() {
         handler.removeCallbacks(dim)
-        if (!menuVisible) handler.postDelayed(dim, 2400L)
+        if (!menuVisible && mode == OverlayMode.INTERACTIVE) handler.postDelayed(dim, 2400L)
     }
 
     private fun openMenu() {
+        if (!requireInteraction()) return
         val viewport = geometry ?: return
         val safe = viewport.safe
         val bounds = viewport.bounds
-        menuVisible = true
+        val session = Any()
+        menuSession = session
         menuExpanded = true
         idle = false
         windows.hidePreview()
         if (prefs.bindings.any { (slot, binding) -> slot.name.startsWith("MENU_") && binding.kind == ActionKind.APP }) {
             menuQuery = scope.launch {
-                menuApps = withContext(Dispatchers.IO) { service.launchableApps() }
+                val apps = withContext(Dispatchers.IO) { service.launchableApps() }
+                if (menuSession === session && requireInteraction()) menuApps = apps
             }
         }
         try {
             windows.showMenu(
                 Rect(0, 0, bounds.width(), bounds.height()),
-                { beginMenuClose() },
-                { if (menuVisible) completeMenu() },
+                { if (menuSession === session) beginMenuClose() },
+                { if (menuSession === session) completeMenu() },
+                { menuSession === session && requireInteraction() },
             ) {
                 Box(Modifier.fillMaxSize().pointerInput(Unit) {
-                    detectTapGestures { beginMenuClose() }
+                    detectTapGestures { if (menuSession === session) beginMenuClose() }
                 }) {
                     Box(
                         Modifier.fillMaxSize().absolutePadding(
@@ -545,10 +601,10 @@ internal class OverlayController(
                         QuickMenu(
                             prefs, visualCenter.x * viewport.density, visualCenter.y * viewport.density,
                             menuExpanded,
-                            { slot -> beginMenuClose(prefs.bindings[slot]) },
-                            { beginMenuClose() },
+                            { slot -> if (menuSession === session) beginMenuClose(prefs.bindings[slot]) },
+                            { if (menuSession === session) beginMenuClose() },
                             menuApps,
-                            { completeMenu() },
+                            { if (menuSession === session) completeMenu() },
                         )
                     }
                 }
@@ -565,7 +621,7 @@ internal class OverlayController(
     }
 
     private fun beginMenuClose(binding: Binding? = null) {
-        if (!menuExpanded) return
+        if (!menuExpanded || !requireInteraction()) return
         if (binding != null) haptic(HapticPulse.TAP)
         menuAction = binding
         menuExpanded = false
@@ -577,20 +633,21 @@ internal class OverlayController(
         if (!menuVisible) return
         val binding = menuAction
         menuAction = null
-        menuVisible = false
+        menuSession = null
         menuExpanded = false
         handler.removeCallbacks(menuFallback)
         menuQuery?.cancel()
         menuQuery = null
         menuApps = emptyList()
+        if (runAction && !canInteract()) windows.hideInput()
         windows.hideMenu()
         touchActivityEnded()
-        if (runAction && binding != null) actions.execute(binding)
+        if (runAction && requireInteraction() && binding != null) actions.execute(binding)
     }
 
     private fun updatePreview(placement: Placement?) {
         val viewport = geometry
-        if (placement == null || viewport == null || menuVisible) {
+        if (placement == null || viewport == null || menuVisible || !canInteract()) {
             windows.hidePreview()
             return
         }
@@ -614,13 +671,20 @@ internal class OverlayController(
         }
     }
 
-    private fun clearWindows() {
+    private fun resetInteraction() {
         settleAnimator?.cancel()
         settleAnimator = null
         cancelCapture()
         completeMenu(runAction = false)
-        windows.clear()
+        windows.hidePreview()
         handler.removeCallbacks(dim)
+    }
+
+    private fun clearWindows() {
+        mode = OverlayMode.HIDDEN
+        windows.hideInput()
+        resetInteraction()
+        windows.clear()
         geometry = null
         docking = null
     }

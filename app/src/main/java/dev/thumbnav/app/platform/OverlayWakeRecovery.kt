@@ -2,7 +2,28 @@ package dev.thumbnav.app.platform
 
 internal enum class WakeSignal { SCREEN_OFF, SCREEN_ON, USER_PRESENT, DISPLAY_CHANGED, RECHECK, OTHER }
 
-internal enum class ScreenGate { OFF, KEYGUARD_SHOWING, READY }
+internal enum class ScreenGate { OFF, KEYGUARD_SHOWING, READY, UNKNOWN }
+
+internal enum class OverlayMode {
+    HIDDEN, ARTWORK_ONLY, INTERACTIVE;
+
+    fun permitsInteraction(currentScreen: ScreenGate): Boolean =
+        this == INTERACTIVE && currentScreen == ScreenGate.READY
+}
+
+internal fun ScreenGate.overlayMode(displayRequested: Boolean): OverlayMode = when {
+    !displayRequested -> OverlayMode.HIDDEN
+    this == ScreenGate.READY -> OverlayMode.INTERACTIVE
+    this == ScreenGate.KEYGUARD_SHOWING -> OverlayMode.ARTWORK_ONLY
+    else -> OverlayMode.HIDDEN
+}
+
+internal fun screenGate(displayOn: Boolean, interactive: Boolean, keyguardShowing: Boolean?) = when {
+    !displayOn || !interactive -> ScreenGate.OFF
+    keyguardShowing == null -> ScreenGate.UNKNOWN
+    keyguardShowing -> ScreenGate.KEYGUARD_SHOWING
+    else -> ScreenGate.READY
+}
 
 internal data class WakeDecision(val gate: ScreenGate, val nextCheckMs: Long?)
 
@@ -16,16 +37,12 @@ internal class OverlayWakeRecovery {
         nowMs: Long,
         displayOn: Boolean,
         interactive: Boolean,
-        keyguardShowing: Boolean,
+        keyguardShowing: Boolean?,
         displayRequested: Boolean,
     ): WakeDecision {
         val displayWoke = signal == WakeSignal.DISPLAY_CHANGED && displayOn && !displayWasOn
         displayWasOn = displayOn
-        val gate = when {
-            !displayOn || !interactive -> ScreenGate.OFF
-            keyguardShowing -> ScreenGate.KEYGUARD_SHOWING
-            else -> ScreenGate.READY
-        }
+        val gate = screenGate(displayOn, interactive, keyguardShowing)
         if (!displayRequested || gate == ScreenGate.READY) {
             checkUntilMs = null
             return WakeDecision(gate, null)

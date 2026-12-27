@@ -59,20 +59,26 @@ internal class OverlayWindows(
 
     fun showBall(
         artworkRect: Rect,
-        inputRect: Rect,
+        inputRect: Rect?,
         onTouch: (MotionEvent) -> Boolean,
         onCaptureLost: () -> Unit,
         content: @Composable () -> Unit,
     ) {
-        if (artwork != null) {
-            moveBall(artworkRect, inputRect)
-            return
-        }
+        if (inputRect == null) hideInput()
         try {
-            artwork = compose(content).also { addComposeWindow(it, artworkRect, ART_FLAGS, "Artwork") }
-            input = InputView(context, onTouch, onCaptureLost, diagnostics).also {
-                manager.addView(it, params(inputRect, INPUT_FLAGS, "Touch"))
+            if (artwork == null) {
+                artwork = compose(content).also {
+                    it.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    addComposeWindow(it, artworkRect, ART_FLAGS, "Artwork")
+                }
             }
+            if (inputRect != null && input == null) {
+                input = InputView(context, onTouch, onCaptureLost, diagnostics).also {
+                    manager.addView(it, params(inputRect, INPUT_FLAGS, "Touch"))
+                }
+            }
+            artwork?.let { updateRect(it, artworkRect) }
+            if (inputRect != null) input?.let { updateRect(it, inputRect) }
         } catch (failure: RuntimeException) {
             removeBall()
             throw failure
@@ -88,11 +94,12 @@ internal class OverlayWindows(
         rect: Rect,
         onBack: () -> Unit,
         onFocusLost: () -> Unit,
+        allowInteraction: () -> Boolean,
         content: @Composable () -> Unit,
     ) {
         if (menu != null) return
         // ComposeView is final. Use a containing Android view to track focus and back.
-        val root = MenuFrame(context, onBack, onFocusLost)
+        val root = MenuFrame(context, onBack, onFocusLost, allowInteraction)
         val child = compose(content)
         root.addView(child, android.widget.FrameLayout.LayoutParams(-1, -1))
         try {
@@ -125,6 +132,12 @@ internal class OverlayWindows(
         removeBall()
     }
 
+    fun hideInput() {
+        val current = input ?: return
+        input = null
+        manager.removeViewImmediate(current)
+    }
+
     fun showPreview(rect: Rect, content: @Composable () -> Unit) {
         if (preview != null) return
         val view = compose(content)
@@ -145,11 +158,9 @@ internal class OverlayWindows(
     }
 
     private fun removeBall() {
-        val inputView = input
         val artworkView = artwork
-        input = null
+        hideInput()
         artwork = null
-        if (inputView != null) manager.removeViewImmediate(inputView)
         if (artworkView != null) manager.removeViewImmediate(artworkView)
         artworkView?.disposeComposition()
     }
@@ -207,8 +218,9 @@ internal class OverlayWindows(
 
         @SuppressLint("ClickableViewAccessibility") // Raw pointer surface; settings use native controls.
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(event)
-            return receive(event)
+            val accepted = receive(event)
+            if (accepted && event.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(event)
+            return accepted
         }
 
         override fun onWindowVisibilityChanged(visibility: Int) {
@@ -232,6 +244,7 @@ internal class OverlayWindows(
         context: Context,
         dismiss: () -> Unit,
         private val onFocusLost: () -> Unit,
+        private val allowInteraction: () -> Boolean,
     ) : android.widget.FrameLayout(context) {
         private val back = android.window.OnBackInvokedCallback { dismiss() }
         private var hadFocus = false
@@ -260,6 +273,12 @@ internal class OverlayWindows(
         fun forgetFocus() {
             hadFocus = false
         }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+            allowInteraction() && super.dispatchTouchEvent(event)
+
+        override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean =
+            allowInteraction() && super.dispatchKeyEvent(event)
 
         // Keep touches in the menu window during both expansion and contraction.
         @SuppressLint("ClickableViewAccessibility") // The Compose menu supplies the clickable controls.

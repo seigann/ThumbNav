@@ -45,6 +45,7 @@ fun FloatingBall(
     offsetXDp: Float,
     offsetYDp: Float,
     modifier: Modifier = Modifier,
+    passive: Boolean = false,
 ) {
     val action = if (moving) {
         ActionKind.NONE
@@ -75,7 +76,7 @@ fun FloatingBall(
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
         label = "ball scale",
     )
-    val opacity by animateFloatAsState(
+    val animatedOpacity by animateFloatAsState(
         targetValue = if (idle && !moving && distance == 0f && direction == null) {
             prefs.idleAlpha.coerceIn(0.10f, 0.85f)
         } else {
@@ -84,7 +85,7 @@ fun FloatingBall(
         animationSpec = tween(if (idle) 500 else 110),
         label = "ball opacity",
     )
-    val marker by animateFloatAsState(
+    val animatedMarker by animateFloatAsState(
         targetValue = if (action == ActionKind.NONE) 0f else 1f,
         animationSpec = tween(115),
         label = "ball marker",
@@ -102,16 +103,19 @@ fun FloatingBall(
     }
     val ballSize = prefs.ballDp.coerceIn(30, 52).dp
     val touchSize = prefs.touchDp.coerceIn(52, 80).dp
+    val opacity = if (passive) prefs.idleAlpha.coerceIn(0.10f, 0.85f) else animatedOpacity
+    val marker = if (passive) 0f else animatedMarker
 
     Box(modifier.requiredSize(touchSize), contentAlignment = Alignment.Center) {
         Canvas(
             Modifier.requiredSize(ballSize + 8.dp).graphicsLayer {
-                val visualOffset = if (moving) offset else pull
-                translationX = (visualOffset.x + shake).dp.toPx()
+                val visualOffset = if (passive) Offset.Zero else if (moving) offset else pull
+                val wobble = if (passive) 0f else shake
+                translationX = (visualOffset.x + wobble).dp.toPx()
                 translationY = visualOffset.y.dp.toPx()
-                rotationZ = 5f * shake
-                scaleX = scale
-                scaleY = scale
+                rotationZ = 5f * wobble
+                scaleX = if (passive) 1f else scale
+                scaleY = if (passive) 1f else scale
                 alpha = opacity
             }.padding(4.dp),
         ) {
