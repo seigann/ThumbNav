@@ -3,10 +3,10 @@ package dev.thumbnav.app.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -25,6 +25,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -48,8 +49,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -61,6 +64,7 @@ import dev.thumbnav.app.model.Binding
 import dev.thumbnav.app.model.Placement
 import dev.thumbnav.app.model.Prefs
 import dev.thumbnav.app.model.Slot
+import dev.thumbnav.app.model.StashEdge
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -69,7 +73,7 @@ private fun Slot.title(): String = when (this) {
     Slot.SWIPE_RIGHT -> "右滑"
     Slot.SWIPE_UP -> "上滑"
     Slot.SWIPE_DOWN -> "下滑"
-    Slot.HOLD_UP -> "上滑停稳"
+    Slot.DOUBLE_TAP -> "双击"
     Slot.MENU_TOP -> "上方"
     Slot.MENU_LEFT -> "左方"
     Slot.MENU_RIGHT -> "右方"
@@ -77,8 +81,10 @@ private fun Slot.title(): String = when (this) {
 }
 
 private val gestureSlots = listOf(
-    Slot.SWIPE_LEFT, Slot.SWIPE_RIGHT, Slot.SWIPE_UP, Slot.SWIPE_DOWN, Slot.HOLD_UP,
+    Slot.DOUBLE_TAP, Slot.SWIPE_LEFT, Slot.SWIPE_UP, Slot.SWIPE_DOWN, Slot.SWIPE_RIGHT,
 )
+private fun Slot.emptyTitle(): String = if (this == Slot.DOUBLE_TAP) "关闭" else "未设置"
+
 private val menuSlots = listOf(Slot.MENU_TOP, Slot.MENU_LEFT, Slot.MENU_RIGHT, Slot.MENU_BOTTOM)
 
 /**
@@ -100,8 +106,11 @@ fun SettingsScreen(
     val appsByPackage = remember(apps) { apps.associate { it.packageName to it.label } }
     var editingLandscape by rememberSaveable(landscape) { mutableStateOf(landscape) }
     var slotName by rememberSaveable { mutableStateOf<String?>(null) }
-    val editingSlot = slotName?.let(Slot::valueOf)
+    val editingSlot = Slot.entries.firstOrNull { it.name == slotName }
+    var menuSettingsOpen by rememberSaveable { mutableStateOf(false) }
+    var advancedOpen by rememberSaveable { mutableStateOf(false) }
     val placement = if (editingLandscape) prefs.landscape else prefs.portrait
+    val doubleTapEnabled = (prefs.bindings[Slot.DOUBLE_TAP]?.kind ?: ActionKind.NONE) != ActionKind.NONE
     val canPreviewOnDisplay = onBoundsPreview != null && editingLandscape == landscape &&
         serviceStatus.canPreviewBounds(prefs.enabled)
     val previewCallback by rememberUpdatedState(onBoundsPreview)
@@ -141,89 +150,23 @@ fun SettingsScreen(
             if (editingLandscape) prefs.copy(landscape = updated) else prefs.copy(portrait = updated),
         )
     }
-    val placementControls: @Composable () -> Unit = {
-        SettingsSection("停靠与边距") {
-            Row(Modifier.fillMaxWidth().selectableGroup()) {
-                OrientationChoice("横屏", editingLandscape, Modifier.weight(1f)) {
-                    editingLandscape = true
-                }
-                OrientationChoice("竖屏", !editingLandscape, Modifier.weight(1f)) {
-                    editingLandscape = false
-                }
-            }
-            SettingsSwitch(
-                "吸附到最近侧边",
-                "关闭后可在边距内自由定位。",
-                placement.snap,
-            ) { changePlacement(placement.copy(snap = it), false) }
-            Caption("边距按屏幕宽高计算，量到球心。触摸区域始终留在屏幕内。")
-            SettingSlider("左边距", placement.left.percent(), 0..35, "%") {
-                changePlacement(placement.copy(left = it / 100f), true)
-            }
-            SettingSlider("右边距", placement.right.percent(), 0..35, "%") {
-                changePlacement(placement.copy(right = it / 100f), true)
-            }
-            SettingSlider("顶部边距", placement.top.percent(), 0..35, "%") {
-                changePlacement(placement.copy(top = it / 100f), true)
-            }
-            SettingSlider("底部边距", placement.bottom.percent(), 0..35, "%") {
-                changePlacement(placement.copy(bottom = it / 100f), true)
-            }
-            AnimatedVisibility(previewing && !canPreviewOnDisplay, enter = fadeIn(), exit = fadeOut()) {
-                InlineBoundsPreview(placement, editingLandscape, prefs)
-            }
-            Caption(
-                "记忆位置  距左 ${placement.x.percent()}% · 距顶 ${placement.y.percent()}%。" +
-                    "长按小白点，晃动后拖到新位置。",
-            )
-        }
-    }
-    val bindingControls: @Composable () -> Unit = {
-        SettingsSection("手势") {
-            Caption("四向滑动松手执行。上滑停稳 350 毫秒会立即执行对应绑定。")
-            for (slot in gestureSlots) {
-                BindingRow(slot, prefs.bindings[slot], appsByPackage) { slotName = slot.name }
-            }
-        }
-        SettingsSection("快捷菜单") {
-            Caption("单击小白点展开菜单。留空的槽位会隐藏。")
-            for (slot in menuSlots) {
-                BindingRow(slot, prefs.bindings[slot], appsByPackage) { slotName = slot.name }
-            }
-        }
-    }
-    val appearanceControls: @Composable () -> Unit = {
-        SettingsSection("外观与触感") {
-            SettingSlider("球体大小", prefs.ballDp, 30..52, " dp") {
-                onChange(prefs.copy(ballDp = it))
-            }
-            SettingSlider("触摸直径", prefs.touchDp, 52..80, " dp") {
-                onChange(prefs.copy(touchDp = it))
-            }
-            SettingSlider("闲置不透明度", prefs.idleAlpha.percent(), 10..85, "%") {
-                onChange(prefs.copy(idleAlpha = it / 100f))
-            }
-            SettingsSwitch(
-                "分级震动",
-                "单击、方向识别、悬停执行和解锁移位时提供不同触感。",
-                prefs.haptics,
-            ) { onChange(prefs.copy(haptics = it)) }
-        }
-    }
-
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        BoxWithConstraints(
+        Box(
             Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
             contentAlignment = Alignment.TopCenter,
         ) {
-            val twoColumns = maxWidth >= 780.dp
             Column(
-                Modifier.widthIn(max = 1040.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-                    .padding(horizontal = if (twoColumns) 32.dp else 18.dp, vertical = 24.dp),
+                Modifier.widthIn(max = 640.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 Text("小白点", style = MaterialTheme.typography.headlineMedium)
-                SettingsSection("悬浮球") {
+                SettingsSection("基础") {
+                    SettingsSwitch(
+                        "显示小白点",
+                        if (prefs.enabled && !serviceStatus.connected) "开启无障碍服务后显示。" else null,
+                        prefs.enabled,
+                    ) { onChange(prefs.copy(enabled = it)) }
                     Caption(
                         when (serviceStatus.availability) {
                             AccessibilityAvailability.NOT_ENABLED -> "小白点无障碍服务未开启。"
@@ -237,40 +180,87 @@ fun SettingsScreen(
                     if (serviceStatus.availability != AccessibilityAvailability.CONNECTED) {
                         Button(onClick = onOpenAccessibility) { Text("打开无障碍设置") }
                     }
-                    SettingsSwitch(
-                        "显示小白点",
-                        when {
-                            !prefs.enabled -> "已在应用内隐藏小白点。"
-                            !serviceStatus.connected -> "此开关已开启，悬浮球需要服务连接。"
-                            else -> null
-                        },
-                        prefs.enabled,
-                    ) { onChange(prefs.copy(enabled = it)) }
                     HorizontalDivider()
+                    Row(Modifier.fillMaxWidth().selectableGroup()) {
+                        RadioChoice("横屏", editingLandscape, Modifier.weight(1f)) { editingLandscape = true }
+                        RadioChoice("竖屏", !editingLandscape, Modifier.weight(1f)) { editingLandscape = false }
+                    }
+                    FixedBallToggle(placement.pinned) { changePlacement(placement.copy(pinned = it), false) }
+                    if (!placement.pinned) {
+                        Text("收纳位置", style = MaterialTheme.typography.titleSmall)
+                        Row(Modifier.fillMaxWidth().selectableGroup()) {
+                            RadioChoice(
+                                "屏幕边缘", placement.stashEdge == StashEdge.PHYSICAL, Modifier.weight(1f),
+                            ) { changePlacement(placement.copy(stashEdge = StashEdge.PHYSICAL), false) }
+                            RadioChoice(
+                                "虚拟边缘", placement.stashEdge == StashEdge.VIRTUAL, Modifier.weight(1f),
+                            ) { changePlacement(placement.copy(stashEdge = StashEdge.VIRTUAL), false) }
+                        }
+                    }
+                }
+                SettingsSection("手势") {
+                    for (slot in gestureSlots) {
+                        BindingRow(slot, prefs.bindings[slot], appsByPackage) { slotName = slot.name }
+                    }
+                    Caption(
+                        if (doubleTapEnabled) {
+                            "双击窗口从首次按下起算 250 毫秒。四向滑动在松手时执行。"
+                        } else {
+                            "单击松手立即展开菜单。四向滑动在松手时执行。"
+                        },
+                    )
+                }
+                SettingsDisclosure("快捷菜单", menuSettingsOpen, { menuSettingsOpen = !menuSettingsOpen }) {
+                    for (slot in menuSlots) {
+                        BindingRow(slot, prefs.bindings[slot], appsByPackage) { slotName = slot.name }
+                    }
+                    Caption("留空隐藏该位置。")
+                }
+                SettingsDisclosure(
+                    "高级设置",
+                    advancedOpen,
+                    {
+                        advancedOpen = !advancedOpen
+                        if (!advancedOpen) previewing = false
+                    },
+                ) {
+                    Text("停靠边距", style = MaterialTheme.typography.titleMedium)
+                    Caption("${if (editingLandscape) "横屏" else "竖屏"} · 边距从屏幕边缘量到球心，给触摸范围留足空间。")
+                    SettingSlider("左边距", placement.left.percent(), 0..35, "%") {
+                        changePlacement(placement.copy(left = it / 100f), true)
+                    }
+                    SettingSlider("右边距", placement.right.percent(), 0..35, "%") {
+                        changePlacement(placement.copy(right = it / 100f), true)
+                    }
+                    SettingSlider("顶部边距", placement.top.percent(), 0..35, "%") {
+                        changePlacement(placement.copy(top = it / 100f), true)
+                    }
+                    SettingSlider("底部边距", placement.bottom.percent(), 0..35, "%") {
+                        changePlacement(placement.copy(bottom = it / 100f), true)
+                    }
+                    AnimatedVisibility(previewing && !canPreviewOnDisplay, enter = fadeIn(), exit = fadeOut()) {
+                        InlineBoundsPreview(placement, editingLandscape, prefs)
+                    }
+                    Caption(
+                        "记忆位置  距左 ${placement.x.percent()}% · 距顶 ${placement.y.percent()}%。" +
+                            "长按小白点，晃动后拖到新位置。",
+                    )
+                    HorizontalDivider()
+                    Text("外观与触感", style = MaterialTheme.typography.titleMedium)
+                    SettingSlider("圆点大小", prefs.ballDp, 30..52, " dp") {
+                        onChange(prefs.copy(ballDp = it))
+                    }
+                    SettingSlider("触摸直径", prefs.touchDp, 52..80, " dp") {
+                        onChange(prefs.copy(touchDp = it))
+                    }
+                    SettingSlider("闲置不透明度", prefs.idleAlpha.percent(), 10..85, "%") {
+                        onChange(prefs.copy(idleAlpha = it / 100f))
+                    }
+                    SettingsSwitch("分级震动", null, prefs.haptics) { onChange(prefs.copy(haptics = it)) }
+                }
+                SettingsSection("快捷开关") {
                     Button(onClick = onAddTile) { Text("请求添加快捷磁贴") }
                     Caption("添加后可从系统控制中心显示或隐藏小白点。")
-                }
-                if (twoColumns) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        Column(
-                            Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                        ) {
-                            placementControls()
-                            appearanceControls()
-                        }
-                        Column(
-                            Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                        ) { bindingControls() }
-                    }
-                } else {
-                    placementControls()
-                    bindingControls()
-                    appearanceControls()
                 }
             }
         }
@@ -292,6 +282,38 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    SettingsCard {
+        Text(title, style = MaterialTheme.typography.titleLarge)
+        content()
+    }
+}
+
+@Composable
+private fun SettingsDisclosure(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    SettingsCard {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onToggle)
+                .semantics { stateDescription = if (expanded) "已展开" else "已折叠" },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Text(
+                if (expanded) "−" else "＋",
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clearAndSetSemantics { },
+            )
+        }
+        if (expanded) content()
+    }
+}
+
+@Composable
+private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
@@ -301,7 +323,6 @@ private fun SettingsSection(title: String, content: @Composable ColumnScope.() -
             Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.titleLarge)
             content()
         }
     }
@@ -317,7 +338,7 @@ private fun Caption(text: String) {
 }
 
 @Composable
-private fun OrientationChoice(
+private fun RadioChoice(
     text: String,
     selected: Boolean,
     modifier: Modifier,
@@ -330,6 +351,32 @@ private fun OrientationChoice(
     ) {
         RadioButton(selected, onClick = null)
         Text(text)
+    }
+}
+
+@Composable
+private fun FixedBallToggle(pinned: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(pinned, role = Role.Checkbox, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("固定小白点", style = MaterialTheme.typography.bodyLarge)
+            if (pinned) Caption("闲置时原地淡化。")
+        }
+        Box(
+            Modifier.size(40.dp)
+                .background(if (pinned) colors.primaryContainer else colors.surfaceVariant, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            PushpinGlyph(
+                pinned,
+                if (pinned) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                Modifier.size(23.dp),
+            )
+        }
     }
 }
 
@@ -392,7 +439,7 @@ private fun BindingRow(
     ) {
         Text(slot.title(), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
         Text(
-            binding?.title(labels) ?: ActionKind.NONE.title(),
+            if (binding == null || binding.kind == ActionKind.NONE) slot.emptyTitle() else binding.title(labels),
             Modifier.weight(1f),
             color = MaterialTheme.colorScheme.primary,
             maxLines = 2,
@@ -459,7 +506,7 @@ private fun BindingPicker(
                         }
                     } else {
                         items(ActionKind.entries, key = { it.name }) { kind ->
-                            PickerRow(kind.title(), binding.kind == kind) {
+                            PickerRow(if (kind == ActionKind.NONE) slot.emptyTitle() else kind.title(), binding.kind == kind) {
                                 if (kind == ActionKind.APP) choosingApp = true
                                 else onSelect(Binding(kind))
                             }

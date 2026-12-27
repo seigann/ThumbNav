@@ -62,13 +62,8 @@ internal fun InlineBoundsPreview(placement: Placement, landscape: Boolean, prefs
 
             val x = (placement.x * size.width).coerceIn(left, right)
             val y = (placement.y * size.height).coerceIn(top, bottom)
-            val centerX = when {
-                !placement.snap -> x
-                x - left < right - x -> left
-                else -> right
-            }
             val radius = (prefs.ballDp.coerceIn(30, 52) / widthDp.toFloat()) * size.width / 2f
-            val center = Offset(centerX, y)
+            val center = Offset(x, y)
             drawCircle(Color(0xFF171A22), radius, center)
             drawCircle(Color(0xFFD0D2D5), radius * .56f, center)
             drawCircle(Color.White, radius * .45f, center)

@@ -7,13 +7,18 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import dev.thumbnav.app.model.ActionKind
 import dev.thumbnav.app.model.Binding
+import kotlin.math.roundToInt
 
 internal fun ActionKind.title(): String = when (this) {
     ActionKind.NONE -> "未设置"
@@ -28,8 +33,8 @@ internal fun Binding.title(appLabels: Map<String, String>): String =
     if (kind == ActionKind.APP) appLabels[packageName] ?: kind.title() else kind.title()
 
 @Composable
-internal fun ActionGlyph(kind: ActionKind?, modifier: Modifier, color: Color = Color.White) {
-    Canvas(modifier) { drawActionGlyph(kind, color, center, size.minDimension) }
+internal fun ActionGlyph(kind: ActionKind?, modifier: Modifier, appIcon: ImageBitmap? = null) {
+    Canvas(modifier) { drawActionGlyph(kind, Color.White, center, size.minDimension, appIcon) }
 }
 
 internal fun DrawScope.drawActionGlyph(
@@ -37,6 +42,7 @@ internal fun DrawScope.drawActionGlyph(
     color: Color,
     center: Offset,
     diameter: Float,
+    appIcon: ImageBitmap? = null,
 ) {
     val unit = diameter / 24f
     val origin = center - Offset(12f * unit, 12f * unit)
@@ -82,6 +88,19 @@ internal fun DrawScope.drawActionGlyph(
             drawCircle(color, 2.1f * unit, point(10f, 18f))
         }
         ActionKind.APP -> {
+            if (appIcon != null) {
+                val edge = (diameter * .8f).roundToInt().coerceAtLeast(1)
+                drawImage(
+                    appIcon,
+                    dstOffset = IntOffset(
+                        (center.x - edge / 2f).roundToInt(),
+                        (center.y - edge / 2f).roundToInt(),
+                    ),
+                    dstSize = IntSize(edge, edge),
+                    alpha = color.alpha,
+                )
+                return
+            }
             drawRoundRect(
                 color, point(4f, 4f), Size(16f * unit, 16f * unit),
                 CornerRadius(4f * unit), style = stroke,
@@ -89,6 +108,36 @@ internal fun DrawScope.drawActionGlyph(
             line(9f, 15f, 15f, 9f)
             line(10f, 9f, 15f, 9f)
             line(15f, 9f, 15f, 14f)
+        }
+    }
+}
+
+@Composable
+internal fun PushpinGlyph(pinned: Boolean, color: Color, modifier: Modifier) {
+    Canvas(modifier) {
+        val unit = size.minDimension / 24f
+        val origin = center - Offset(12f * unit, 12f * unit)
+        val stroke = Stroke(width = 1.7f * unit, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val head = Path().apply {
+            moveTo(origin.x + 7f * unit, origin.y + 3f * unit)
+            lineTo(origin.x + 17f * unit, origin.y + 3f * unit)
+            lineTo(origin.x + 17f * unit, origin.y + 5f * unit)
+            lineTo(origin.x + 15.5f * unit, origin.y + 6f * unit)
+            lineTo(origin.x + 15.5f * unit, origin.y + 11f * unit)
+            lineTo(origin.x + 18.5f * unit, origin.y + 14f * unit)
+            lineTo(origin.x + 18.5f * unit, origin.y + 15f * unit)
+            lineTo(origin.x + 5.5f * unit, origin.y + 15f * unit)
+            lineTo(origin.x + 5.5f * unit, origin.y + 14f * unit)
+            lineTo(origin.x + 8.5f * unit, origin.y + 11f * unit)
+            lineTo(origin.x + 8.5f * unit, origin.y + 6f * unit)
+            lineTo(origin.x + 7f * unit, origin.y + 5f * unit)
+            close()
+        }
+        rotate(35f) {
+            if (pinned) drawPath(head, color)
+            drawPath(head, color, style = stroke)
+            drawLine(color, origin + Offset(12f, 15f) * unit, origin + Offset(12f, 21f) * unit,
+                stroke.width, StrokeCap.Round)
         }
     }
 }
