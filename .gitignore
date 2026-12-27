@@ -17,3 +17,13 @@ local.properties
 *.p12
 *.log
 captures/
+
+# Local signing credentials and exported keys
+key.properties
+keystore.properties
+signing.properties
+*.pfx
+*.key
+*.pem
+*.pk8
+*.p8
