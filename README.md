@@ -1,50 +1,71 @@
-# ThumbNav · 小白点
+<p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-小白点 0.2.1 是 Android 16 平板上的屏幕内导航。双手握持 G9 时，可以从小白点发起返回、主屏幕、最近任务、应用搜索和快捷设置。菜单和手势可分别改绑到系统动作或设备上可启动的应用。
+![ThumbNav on a tablet with a wraparound controller](docs/images/thumbnav-hero.png)
 
-## 构建
+# ThumbNav
 
-需要 JDK 17 和 [Android SDK 命令行工具](https://developer.android.com/studio#command-line-tools-only)。本版使用 Temurin 17.0.21.1+2 和命令行工具 22.0。阅读并接受适用的 Android SDK 许可后，安装 `platforms;android-36`（修订版 2）和 `build-tools;36.0.0`。设置当前终端的 `JAVA_HOME` 和 `ANDROID_HOME` 指向各自的安装目录。
+**Swipe from wherever your thumb rests.** ThumbNav puts a movable navigation button inside the screen, where you can reach it even when a controller grip covers the edge of your tablet.
+
+[**Download v0.2.1 for Android 16+**](https://github.com/seigann/ThumbNav/releases/download/v0.2.1/ThumbNav-0.2.1-release.apk) · [Release notes and checksums](https://github.com/seigann/ThumbNav/releases/tag/v0.2.1) · [Build from source](#build-from-source)
+
+Tested on a Lenovo Legion Y700 with a G9 controller. The app appears as **小白点** in Android. Its settings are currently in Simplified Chinese.
+
+## Get started
+
+1. Install the [signed APK](https://github.com/seigann/ThumbNav/releases/download/v0.2.1/ThumbNav-0.2.1-release.apk) and open **小白点**.
+2. Tap **打开无障碍设置** (Open accessibility settings). Select **小白点** and enable its accessibility service.
+3. Return to the app and make sure **显示小白点** (Show button) is on. Hold the button still for half a second, drag it under your thumb and release.
+
+Try it in a photo viewer. Swipe left from the button to go back to the album. Swipe up to go home, or swipe down to find another app.
+
+## Gestures
+
+![Default shortcuts. Swipe left for Back, up for Home, down for app search, or double-tap for Recents.](docs/images/gestures.svg)
+
+Swipes take effect when you lift your finger. Slide back to the starting point to cancel, or change direction before you release. A right swipe is free for your own shortcut.
+
+| Gesture | Default action |
+| --- | --- |
+| Tap | Open the quick menu |
+| Double-tap | Show recent apps |
+| Swipe left / up | Back / Home |
+| Swipe down | Open the launcher's app search or app list |
+| Swipe right | Unassigned |
+| Hold for 500 ms, then drag | Move the button |
+
+You can bind each swipe, the double-tap and each menu slot independently to a system action or an installed app. Clear a menu slot to hide it. If you don't need double-tap, clear its binding to open the menu immediately on release.
+
+## A button that fits your grip
+
+![Tap to open the menu, use the pin to change docking, or hold and drag to move the button.](docs/images/menu.svg)
+
+- **Tap the pin** in the top-left of the menu to switch between staying in place and sliding aside. The menu's bottom shortcut opens Quick Settings. Tap × or outside the menu to close it.
+- **Landscape** starts pinned. The button fades in place while idle. **Portrait** starts with auto-hide. After 2.4 seconds, the button tucks partly off the nearest side. You can also tuck it against a custom inset.
+- **Swipe straight from the tucked button.** It returns to the saved position and accepts the same gesture. Each orientation remembers its own position, margins, pin and edge preference.
+- **Adjust the target separately from the artwork.** Make the button easier to hit without making it larger on screen. You can also change idle opacity and haptic feedback.
+
+Add the **小白点** Quick Settings tile to show or hide the button without changing the accessibility setting. On the lock screen the button is display-only.
+
+## Compatibility and privacy
+
+**Android 16 (API 36) or later is required.** On the Y700, swiping down opens Lenovo's native search panel. Tap its search box to show the keyboard. Other launchers may open the app drawer or report that the action is unavailable. The launcher controls search results and their order.
+
+ThumbNav uses Android's accessibility service to draw the button and request system actions. It does not subscribe to accessibility events or request window contents. The app has no internet or usage-access permission. It lists launchable apps for the shortcut picker, stores preferences and selected package names locally, and excludes them from Android backup. [Manifest](app/src/main/AndroidManifest.xml) · [Service configuration](app/src/main/res/xml/thumbnav_accessibility_service.xml)
+
+### If the button disappears after an update
+
+Open **小白点**. If it says **系统已开启小白点，服务尚未连接。**, Android has kept the switch on but the service hasn't connected. In **打开无障碍设置**, switch just **小白点** off and on once. Then check **显示小白点**.
+
+Updates require the same signing certificate. If you have a development build, the public APK may not install over it. Uninstalling clears local settings.
+
+## Build from source
+
+Use JDK 17, Android SDK Platform 36 and Build Tools 36.0.0. Point `JAVA_HOME` and `ANDROID_HOME` at your installations. The project includes the Gradle wrapper.
 
 ```sh
-./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleDebug
 ```
 
-Release 未签名产物位于 `app/build/outputs/apk/release/app-release-unsigned.apk`。正式分发包使用专用发布证书签名。工程使用 [AGP 9.2.0](https://developer.android.com/build/releases/agp-9-2-0-release-notes)、Gradle 9.4.1、AGP 内置 Kotlin 2.2.10、同版本 Compose 编译器和稳定版 Compose BOM 2026.02.00。Wrapper 对发行包启用 SHA-256 校验。依赖从 Google Maven、Maven Central 和 Gradle Plugin Portal 解析。
+The installable debug build is in `app/build/outputs/apk/debug/app-debug.apk`. Run `./gradlew :app:assembleRelease` to produce an unsigned release APK. The signing key is kept outside the repository.
 
-应用运行依赖使用稳定版本。AGP 的构建进程会解析上游自带的 Jetifier 1.0.0-beta10。项目未启用 Jetifier 转换，APK 不包含该构建工具。
-
-## 授权与使用
-
-1. 打开「小白点」，点「打开无障碍设置」，找到「小白点」并手动启用服务。
-2. 回到应用确认「显示小白点」已开启。单击打开快捷菜单，双击打开最近任务。左滑返回，上滑回桌面，下滑打开系统应用搜索，右滑默认留空。下滑可改绑控制中心，快捷菜单下方默认仍是控制中心。滑动在松手时执行。原地按住约半秒，震动后保持按住即可移位，松手保存位置。
-3. 在应用里点「请求添加快捷磁贴」，按系统提示确认。也可打开控制中心的编辑页面手动添加。磁贴控制悬浮球的显示和隐藏，保留无障碍授权及设置。
-
-## 固定与收纳
-
-从快捷菜单左上角的图钉或设置中的「固定小白点」切换。横屏默认固定，竖屏默认自动收纳。固定时闲置原地淡化。自动收纳时，闲置 2.4 秒后移向最近一侧，可选择物理屏幕边缘或设置的虚拟边缘。触碰收纳后的球会恢复到保存的位置，同一触摸可以继续滑动。横竖屏分别保存位置、边距、固定状态和收纳位置。
-
-双击开启时，单击最多从按下起等待 250 毫秒，长一些的轻按在松手时确认。把双击留空即可让单击松手即开。菜单与手势可以分别改绑，留空的菜单槽会隐藏。亮屏锁屏时球仅显示，解锁后自动恢复触摸。
-
-## 从 0.1.6 升级
-
-使用同签名 APK 覆盖安装可保留显示开关、位置、边距、外观、震动和其他绑定。原来「上滑停稳」的绑定迁到双击，原本留空的仍留空，已有双击设置优先。旧吸附选项保留在原数据中，新固定和收纳使用独立设置。
-
-## 0.2.1 发布说明
-
-新增下滑「搜索应用」。在联想 Y700 使用桌面任务栏自身的原生搜索，点输入框可弹出键盘。已有明确保存的手势和菜单绑定仍有效。升级旧版时使用与已安装应用相同的证书可保留设置。正式分发包与原调试证书签名的设备升级包分别使用各自的更新链。
-
-## 系统兼容
-
-应用搜索使用 Android 的 `GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS`。不同桌面可能显示应用列表或不提供该动作。系统不支持时，小白点会显示提示。应用搜索的界面、匹配及排序由系统桌面提供。
-
-快捷设置使用 Android 系统动作 `GLOBAL_ACTION_QUICK_SETTINGS`。系统拒绝动作时会显示提示。控制中心的界面和实际入口取决于设备系统。
-
-## 权限与隐私
-
-- 无障碍服务通过系统授权显示悬浮窗并请求系统导航动作。服务未订阅无障碍事件，也未请求读取窗口内容。
-- 震动权限用于触感反馈。关闭设置中的震动开关即可停用反馈。
-- 应用列表限于 Android 公开的桌面启动入口。仅将用户绑定的包名和小白点设置保存到本机 DataStore。
-- 应用离线运行，无网络权限、行为记录或数据上传。偏好排除在系统备份与设备迁移之外。
-
-[构建与真机验证说明](docs/plan.md)
+[Verification checklist](docs/verification.md) · [Report an issue](https://github.com/seigann/ThumbNav/issues/new)
