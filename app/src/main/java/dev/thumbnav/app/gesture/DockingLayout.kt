@@ -9,11 +9,14 @@ data class DockingBounds(val left: Float, val right: Float, val top: Float, val 
 
 data class DockedPosition(val centerDp: DpOffset, val xFraction: Float, val yFraction: Float)
 
+data class StashPosition(val operationCenterDp: DpOffset, val idleCenterDp: DpOffset)
+
 /**
- * Geometry for the current overlay rectangle, in dp from its top-left corner.
- * Use the matching orientation's saved fractions and recreate this layout when
- * the rectangle, touch size, or settings change. Margins are center distances,
- * limited to 0–35% along each axis before enforcing touch clearance.
+ * Geometry in dp from the overlay's safe top-left corner. Supply the full screen
+ * bounds in the same coordinates when the safe rectangle is inset. Margin fractions
+ * refer to the full screen. Saved center fractions used by restore and settle refer
+ * to the safe rectangle. Recreate this layout when the viewport, touch size or
+ * orientation-specific margins change.
  */
 class DockingLayout(
     private val widthDp: Float,
@@ -23,48 +26,85 @@ class DockingLayout(
     right: Float,
     top: Float,
     bottom: Float,
-    private val snap: Boolean,
     extraClearanceDp: Float = 2f,
+    private val screenBoundsDp: DockingBounds = DockingBounds(0f, widthDp, 0f, heightDp),
 ) {
+    enum class StashEdge { PHYSICAL, VIRTUAL }
+
     init {
         require(widthDp.isFinite() && widthDp > 0f)
         require(heightDp.isFinite() && heightDp > 0f)
         require(touchDiameterDp.isFinite() && touchDiameterDp > 0f)
         require(extraClearanceDp.isFinite() && extraClearanceDp >= 0f)
+        require(screenBoundsDp.left.isFinite() && screenBoundsDp.left <= 0f)
+        require(screenBoundsDp.right.isFinite() && screenBoundsDp.right >= widthDp)
+        require(screenBoundsDp.top.isFinite() && screenBoundsDp.top <= 0f)
+        require(screenBoundsDp.bottom.isFinite() && screenBoundsDp.bottom >= heightDp)
     }
 
     private val clearanceDp = touchDiameterDp / 2f + extraClearanceDp
 
     val bounds = DockingBounds(
-        left = inset(widthDp, left),
-        right = widthDp - inset(widthDp, right),
-        top = inset(heightDp, top),
-        bottom = heightDp - inset(heightDp, bottom),
+        left = safeCenter(widthDp, marginCenter(screenBoundsDp.left, screenBoundsDp.right, left)),
+        right = safeCenter(widthDp, marginCenter(screenBoundsDp.right, screenBoundsDp.left, right)),
+        top = safeCenter(heightDp, marginCenter(screenBoundsDp.top, screenBoundsDp.bottom, top)),
+        bottom = safeCenter(heightDp, marginCenter(screenBoundsDp.bottom, screenBoundsDp.top, bottom)),
     )
 
     fun restore(xFraction: Float, yFraction: Float): DpOffset =
-        settle(DpOffset(xFraction * widthDp, yFraction * heightDp)).centerDp
+        bounds.clamp(DpOffset(xFraction * widthDp, yFraction * heightDp))
 
     /** Keep the ball inside the allowed rectangle while the pointer is captured. */
     fun drag(anchor: DpOffset, offsetDp: DpOffset): DpOffset =
         bounds.clamp(DpOffset(anchor.x + offsetDp.x, anchor.y + offsetDp.y))
 
-    /** Apply horizontal snap on release, then return the center and fractions to save. */
+    /** Return the clamped operation center and fractions to save after a drag. */
     fun settle(center: DpOffset): DockedPosition {
         val clamped = bounds.clamp(center)
-        val x = if (!snap) {
-            clamped.x
-        } else if (clamped.x < bounds.left + (bounds.right - bounds.left) / 2f) {
-            bounds.left
-        } else {
-            bounds.right
-        }
-        return DockedPosition(DpOffset(x, clamped.y), x / widthDp, clamped.y / heightDp)
+        return DockedPosition(clamped, clamped.x / widthDp, clamped.y / heightDp)
     }
 
-    private fun inset(sizeDp: Float, fraction: Float): Float {
+    /**
+     * Resolve the idle display/touch center and the operation center to restore on down.
+     * Physical stashing uses the screen bounds supplied to this layout.
+     * Keep the operation center for drag and persistence. Use raw-pointer deltas from the
+     * captured down so restoring the center does not add displacement to that touch.
+     */
+    fun stash(
+        operationCenter: DpOffset,
+        pinned: Boolean,
+        stashEdge: StashEdge,
+        visualDiameterDp: Float,
+    ): StashPosition {
+        val anchor = bounds.clamp(operationCenter)
+        if (pinned) return StashPosition(anchor, anchor)
+        val idleX = when (stashEdge) {
+            StashEdge.VIRTUAL -> nearSide(anchor.x, bounds.left, bounds.right)
+            StashEdge.PHYSICAL -> {
+                require(visualDiameterDp.isFinite() && visualDiameterDp > 0f)
+                val left = screenBoundsDp.left
+                val right = screenBoundsDp.right
+                val inset = (visualDiameterDp * 0.18f).coerceAtMost((right - left) / 2f)
+                if (nearSide(anchor.x, left, right) == left) {
+                    left + inset
+                } else {
+                    right - inset
+                }
+            }
+        }
+        return StashPosition(anchor, DpOffset(idleX, anchor.y))
+    }
+
+    private fun nearSide(x: Float, left: Float, right: Float) =
+        if (x < left + (right - left) / 2f) left else right
+
+    private fun marginCenter(edge: Float, opposite: Float, fraction: Float): Float {
         require(fraction.isFinite())
-        // If the viewport is too small for the requested clearance, center on this axis.
-        return maxOf(clearanceDp, sizeDp * fraction.coerceIn(0f, 0.35f)).coerceAtMost(sizeDp / 2f)
+        return edge + (opposite - edge) * fraction.coerceIn(0f, 0.35f)
+    }
+
+    private fun safeCenter(sizeDp: Float, center: Float): Float {
+        val clearance = clearanceDp.coerceAtMost(sizeDp / 2f)
+        return center.coerceIn(clearance, sizeDp - clearance)
     }
 }
