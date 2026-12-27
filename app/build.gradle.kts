@@ -16,6 +16,9 @@ android {
         versionName = "0.2.1"
     }
 
+    // Let the JVM tests compare the same XML files that Android packages.
+    sourceSets.getByName("test").resources.directories.add("src/main/res")
+
     buildFeatures {
         compose = true
     }
