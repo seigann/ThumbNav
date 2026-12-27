@@ -19,7 +19,6 @@ import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import kotlin.math.roundToInt
 
 internal class OverlayWindows(
     private val context: Context,
@@ -297,11 +296,4 @@ internal class OverlayWindows(
 internal data class OverlayGeometry(val bounds: Rect, val safe: Rect, val density: Float) {
     val widthDp: Float get() = safe.width() / density
     val heightDp: Float get() = safe.height() / density
-
-    fun centeredRect(centerXDp: Float, centerYDp: Float, sizeDp: Int): Rect {
-        val size = (sizeDp * density).roundToInt().coerceAtLeast(1)
-        val left = safe.left - bounds.left + (centerXDp * density).roundToInt() - size / 2
-        val top = safe.top - bounds.top + (centerYDp * density).roundToInt() - size / 2
-        return Rect(left, top, left + size, top + size)
-    }
 }

@@ -252,12 +252,15 @@ internal class OverlayController(
         val sameLayout = sameViewport && placement == lastPlacement && prefs.touchDp == layoutTouchDp
 
         val saved = pendingPosition
-        val dragWrite = sameViewport && prefs.touchDp == layoutTouchDp &&
-            saved != null && placement.x == saved.x && placement.y == saved.y &&
-            placement.copy(x = 0f, y = 0f) == lastPlacement?.copy(x = 0f, y = 0f)
+        // DataStore can emit the previous drop while a newer one is still being written.
+        val dragWrite = isDragPositionWriteback(
+            sameViewport && prefs.touchDp == layoutTouchDp, saved, lastPlacement, placement,
+        )
         if (dragWrite) {
             lastPlacement = placement
-            pendingPosition = null
+            if (saved != null && placement.x == saved.x && placement.y == saved.y) {
+                pendingPosition = null
+            }
         }
         if (!modeChanged && (sameLayout || dragWrite)) return
 
@@ -282,9 +285,10 @@ internal class OverlayController(
         }
 
         try {
+            val (artwork, touch) = windowFrames(geometryNow)
             windows.showBall(
-                artworkRect(geometryNow),
-                if (nextMode == OverlayMode.INTERACTIVE) targetRect(geometryNow) else null,
+                artwork.toRect(),
+                if (nextMode == OverlayMode.INTERACTIVE) touch.toRect() else null,
                 ::receive,
                 ::captureLost,
             ) {
@@ -489,36 +493,33 @@ internal class OverlayController(
             (viewport.safe.top - viewport.bounds.top + settled.yFraction * viewport.safe.height()) /
                 viewport.bounds.height(),
         )
+        if (pendingPosition == null && lastPlacement?.let { it.x == saved.x && it.y == saved.y } == true) return
         pendingPosition = saved
         val orientation = landscape
         scope.launch {
             try {
                 store.savePosition(orientation, saved.x, saved.y)
             } catch (_: IOException) {
-                pendingPosition = null
-                lastPlacement = null
-                synchronize()
-                service.message(R.string.preferences_unavailable)
+                if (pendingPosition === saved) {
+                    pendingPosition = null
+                    lastPlacement = null
+                    synchronize()
+                    service.message(R.string.preferences_unavailable)
+                }
             }
         }
     }
 
     private fun animateTo(target: DpOffset) {
         settleAnimator?.cancel()
-        val start = visualCenter
-        if (start == target) return
+        settleAnimator = null
+        val slide = beginBallSnap(visualCenter, target, ::placeVisual) ?: return
         settleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 255L
             interpolator = DecelerateInterpolator()
             addUpdateListener {
                 if (!requireInteraction()) return@addUpdateListener
-                val fraction = it.animatedFraction
-                placeVisual(
-                    DpOffset(
-                        start.x + (target.x - start.x) * fraction,
-                        start.y + (target.y - start.y) * fraction,
-                    ),
-                )
+                placeVisual(slide.at(it.animatedFraction))
             }
             start()
         }
@@ -526,16 +527,20 @@ internal class OverlayController(
 
     private fun placeVisual(center: DpOffset) {
         visualCenter = center
-        geometry?.let { windows.moveBall(artworkRect(it), targetRect(it)) }
+        geometry?.let {
+            val (artwork, touch) = windowFrames(it)
+            windows.moveBall(artwork.toRect(), touch.toRect())
+        }
     }
 
-    private fun artworkRect(viewport: OverlayGeometry): Rect =
-        viewport.centeredRect(visualCenter.x, visualCenter.y, prefs.touchDp + 80)
-
-    private fun targetRect(viewport: OverlayGeometry): Rect {
-        val center = if (phase == GesturePhase.DRAGGING) downCenter else visualCenter
-        return viewport.centeredRect(center.x, center.y, prefs.touchDp)
-    }
+    private fun windowFrames(viewport: OverlayGeometry): BallWindowFrames = ballWindowFrames(
+        visualCenter,
+        downCenter.takeIf { phase == GesturePhase.DRAGGING && pointerId != MotionEvent.INVALID_POINTER_ID },
+        viewport.density,
+        viewport.safe.left - viewport.bounds.left,
+        viewport.safe.top - viewport.bounds.top,
+        prefs.touchDp,
+    )
 
     private fun executeTouch(slot: Slot) {
         if (requireInteraction()) touchBindings[slot]?.let(actions::execute)
@@ -697,3 +702,5 @@ private val Direction.slot: Slot
         Direction.UP -> Slot.SWIPE_UP
         Direction.DOWN -> Slot.SWIPE_DOWN
     }
+
+private fun BallWindowFrame.toRect() = Rect(left, top, left + size, top + size)
