@@ -66,7 +66,7 @@ internal class OverlayWindows(private val context: Context) : SavedStateRegistry
             return
         }
         try {
-            artwork = compose(content).also { manager.addView(it, params(artworkRect, ART_FLAGS)) }
+            artwork = compose(content).also { addComposeWindow(it, artworkRect, ART_FLAGS) }
             input = InputView(context, onTouch, onCaptureLost).also {
                 manager.addView(it, params(inputRect, INPUT_FLAGS))
             }
@@ -93,7 +93,7 @@ internal class OverlayWindows(private val context: Context) : SavedStateRegistry
         val child = compose(content)
         root.addView(child, android.widget.FrameLayout.LayoutParams(-1, -1))
         try {
-            manager.addView(root, params(rect, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN))
+            addComposeWindow(root, rect, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
             menu = child
             artwork?.visibility = View.INVISIBLE
             input?.visibility = View.INVISIBLE
@@ -123,7 +123,7 @@ internal class OverlayWindows(private val context: Context) : SavedStateRegistry
     fun showPreview(rect: Rect, content: @Composable () -> Unit) {
         if (preview != null) return
         val view = compose(content)
-        manager.addView(view, params(rect, ART_FLAGS))
+        addComposeWindow(view, rect, ART_FLAGS)
         preview = view
     }
 
@@ -150,10 +150,16 @@ internal class OverlayWindows(private val context: Context) : SavedStateRegistry
     }
 
     private fun compose(content: @Composable () -> Unit) = ComposeView(context).apply {
-        setViewTreeLifecycleOwner(this@OverlayWindows)
-        setViewTreeSavedStateRegistryOwner(this@OverlayWindows)
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent(content)
+    }
+
+    private fun addComposeWindow(root: View, rect: Rect, flags: Int) {
+        // Compose starts the window recomposer at the attached root, including MenuFrame
+        // when the ComposeView is nested inside it.
+        root.setViewTreeLifecycleOwner(this)
+        root.setViewTreeSavedStateRegistryOwner(this)
+        manager.addView(root, params(rect, flags))
     }
 
     private fun updateRect(view: View, rect: Rect) {
