@@ -1,40 +1,62 @@
 package dev.thumbnav.app.ui
 
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import dev.thumbnav.app.model.ActionKind
 import dev.thumbnav.app.model.Prefs
 import dev.thumbnav.app.model.Slot
+import kotlin.coroutines.coroutineContext
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+private data class BallPull(val amount: Float, val angle: Float, val slot: Slot?)
+private val BallBase = Color(0xFF101720)
 
 /**
- * Visual only. The host owns pointer capture, the 2.4 s idle timer, and the touch window.
- * Pass raw displacement in dp for a swipe, or the already clamped displacement from
- * the anchor during unlocked dragging. On placement commit, rebase the anchor and
- * clear both offsets in one update. The host animates any resulting edge snap.
+ * The host owns the active center and advances [feedbackResetKey] on each down
+ * and on invalidation (rotation, hide or capture reset). Feed raw finger dp
+ * during a swipe, including while no action direction is recognized. Clear the
+ * swipe offsets and direction on release, keeping the key for the return animation.
+ * During unlocked dragging, use zero offsets if the host moves the artwork window,
+ * or supply a clamped translation relative to a stationary artwork window.
+ * [menuExpanded] becomes true only on confirmed single tap.
+ * Supply cached launcher icons in [appIcons], keyed by the binding's package name.
  */
 @Composable
 fun FloatingBall(
@@ -46,121 +68,159 @@ fun FloatingBall(
     offsetYDp: Float,
     modifier: Modifier = Modifier,
     passive: Boolean = false,
+    feedbackResetKey: Int = 0,
+    menuExpanded: Boolean = false,
+    appIcons: Map<String, ImageBitmap> = emptyMap(),
 ) {
-    val action = if (moving) {
-        ActionKind.NONE
-    } else {
-        direction?.let { prefs.bindings[it]?.kind } ?: ActionKind.NONE
-    }
-    val offset = Offset(offsetXDp, offsetYDp)
     val distance = hypot(offsetXDp, offsetYDp)
-    val pullTarget = if (moving) Offset.Zero else offset * (32f / (distance + 34f))
-    val pull by animateOffsetAsState(
-        targetValue = pullTarget,
-        animationSpec = spring(
-            dampingRatio = if (pullTarget == Offset.Zero) {
-                Spring.DampingRatioMediumBouncy
-            } else {
-                Spring.DampingRatioNoBouncy
-            },
-            stiffness = if (pullTarget == Offset.Zero) Spring.StiffnessLow else Spring.StiffnessHigh,
-        ),
-        label = "ball pull",
-    )
-    val scale by animateFloatAsState(
+    val swipe = if (!moving && !passive && !menuExpanded && distance > 0f) {
+        BallPull(
+            1f - exp(-distance / 53f),
+            atan2(offsetYDp, offsetXDp) * (180f / PI.toFloat()),
+            direction,
+        )
+    } else {
+        null
+    }
+
+    var residual by remember(feedbackResetKey, moving, passive, menuExpanded) {
+        mutableStateOf<BallPull?>(null)
+    }
+    SideEffect {
+        if (swipe != null) residual = swipe
+    }
+    LaunchedEffect(swipe != null, feedbackResetKey, moving, passive, menuExpanded) {
+        if (swipe != null) return@LaunchedEffect
+        val released = residual ?: return@LaunchedEffect
+        val durationScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+        if (durationScale > 0f) {
+            val start = withFrameNanos { it }
+            var elapsed = 0f
+            while (elapsed < BallReturnMillis) {
+                elapsed = withFrameNanos { (it - start) / 1_000_000f / durationScale }
+                residual = released.copy(amount = ballReturnPull(released.amount, elapsed))
+            }
+        }
+        residual = null
+    }
+
+    val animatedOpacity by animateFloatAsState(
         targetValue = when {
-            moving -> 1.14f
-            action != ActionKind.NONE -> 1.06f
+            menuExpanded -> 0f
+            idle && !moving && swipe == null -> prefs.idleAlpha.coerceIn(.10f, .85f)
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "ball scale",
-    )
-    val animatedOpacity by animateFloatAsState(
-        targetValue = if (idle && !moving && distance == 0f && direction == null) {
-            prefs.idleAlpha.coerceIn(0.10f, 0.85f)
-        } else {
-            1f
-        },
-        animationSpec = tween(if (idle) 500 else 110),
+        animationSpec = tween(if (menuExpanded) 80 else if (idle) 400 else 110),
         label = "ball opacity",
     )
-    val animatedMarker by animateFloatAsState(
-        targetValue = if (action == ActionKind.NONE) 0f else 1f,
-        animationSpec = tween(115),
-        label = "ball marker",
-    )
-    val shake = if (moving) {
-        val wiggle by rememberInfiniteTransition(label = "unlocked ball").animateFloat(
+    val unlockedScale by key(feedbackResetKey, passive) {
+        animateFloatAsState(
+            targetValue = if (moving && !passive) 1.14f else 1f,
+            animationSpec = tween(160),
+            label = "unlocked ball size",
+        )
+    }
+    val wobble = if (moving && !passive) {
+        val shake by rememberInfiniteTransition(label = "unlocked ball").animateFloat(
             initialValue = -1f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(95), RepeatMode.Reverse),
             label = "unlock wiggle",
         )
-        wiggle
+        shake
     } else {
         0f
     }
-    val ballSize = prefs.ballDp.coerceIn(30, 52).dp
-    val touchSize = prefs.touchDp.coerceIn(52, 80).dp
-    val opacity = if (passive) prefs.idleAlpha.coerceIn(0.10f, 0.85f) else animatedOpacity
-    val marker = if (passive) 0f else animatedMarker
+    val ballDp = prefs.ballDp.coerceIn(30, 52).dp
+    val touchDp = prefs.touchDp.coerceIn(52, 80).dp
 
-    Box(modifier.requiredSize(touchSize), contentAlignment = Alignment.Center) {
+    Box(modifier.requiredSize(touchDp), contentAlignment = Alignment.Center) {
         Canvas(
-            Modifier.requiredSize(ballSize + 8.dp).graphicsLayer {
-                val visualOffset = if (passive) Offset.Zero else if (moving) offset else pull
-                val wobble = if (passive) 0f else shake
-                translationX = (visualOffset.x + wobble).dp.toPx()
-                translationY = visualOffset.y.dp.toPx()
+            Modifier.requiredSize(ballDp + 48.dp).graphicsLayer {
+                if (moving && !passive) {
+                    translationX = (offsetXDp + wobble).dp.toPx()
+                    translationY = offsetYDp.dp.toPx()
+                } else {
+                    translationX = 0f
+                    translationY = 0f
+                }
                 rotationZ = 5f * wobble
-                scaleX = if (passive) 1f else scale
-                scaleY = if (passive) 1f else scale
-                alpha = opacity
-            }.padding(4.dp),
+                scaleX = if (passive) 1f else unlockedScale
+                scaleY = scaleX
+                alpha = if (passive) prefs.idleAlpha.coerceIn(.10f, .85f) else animatedOpacity
+            },
         ) {
-            val corner = CornerRadius(size.minDimension * .32f)
-            drawRoundRect(
-                Color.Black.copy(alpha = .24f),
-                topLeft = Offset(0f, 2.dp.toPx()),
-                size = size,
-                cornerRadius = corner,
-            )
-            drawRoundRect(
-                brush = Brush.radialGradient(
-                    .00f to Color.White,
-                    .36f to Color.White,
-                    .38f to Color(0xFFD0D2D5),
-                    .45f to Color(0xFFD0D2D5),
-                    .47f to Color(0xFF858990),
-                    .54f to Color(0xFF858990),
-                    .56f to Color(0xE810131C),
-                    center = center,
-                    radius = hypot(size.width, size.height) / 2f,
-                ),
-                cornerRadius = corner,
-            )
-            if (marker > 0f) {
-                val face = if (action == ActionKind.RECENTS) Color(0xFF14615D) else Color(0xEE132131)
-                drawRoundRect(face.copy(alpha = face.alpha * marker), cornerRadius = corner)
+            val pull = swipe ?: residual
+            val binding = pull?.slot?.let(prefs.bindings::get)
+            val origin = center
+            translate(origin.x, origin.y) {
+                scale(ballDp.toPx() / 50f, Offset.Zero) {
+                    drawBall(
+                        amount = pull?.amount ?: 0f,
+                        angle = pull?.angle ?: 0f,
+                        kind = binding?.kind ?: ActionKind.NONE,
+                        appIcon = binding?.let { appIcons[it.packageName] },
+                    )
+                }
             }
-
-            val rim = when {
-                moving -> Color.White
-                action == ActionKind.RECENTS -> Color(0xFFAFFFE5)
-                else -> Color.White.copy(alpha = marker * .5f)
-            }
-            val rimWidth = (if (moving || action == ActionKind.RECENTS) 2.dp else 1.dp).toPx()
-            if (rim.alpha > 0f) {
-                drawRoundRect(
-                    rim,
-                    topLeft = Offset(rimWidth / 2f, rimWidth / 2f),
-                    size = Size(size.width - rimWidth, size.height - rimWidth),
-                    cornerRadius = corner,
-                    style = Stroke(rimWidth),
-                )
-            }
-            drawActionGlyph(action, Color.White.copy(alpha = marker), center, size.minDimension * .58f)
         }
+    }
+}
+
+/** The reference shape uses a 25-unit base radius and a 10-unit rounded lobe. */
+private fun DrawScope.drawBall(amount: Float, angle: Float, kind: ActionKind, appIcon: ImageBitmap?) {
+    val pull = amount.coerceAtLeast(0f)
+    val compression = (-amount * 4f).coerceIn(0f, 1f)
+    val tip = 15f + 19f * pull
+    val shape = if (pull < .001f) null else liquidOutline(pull, tip)
+    drawCircle(Color.Black.copy(alpha = .22f), 25f, Offset(0f, 2.5f))
+    rotate(angle, Offset.Zero) {
+        scale(1f - .056f * compression, 1f + .045f * compression, Offset.Zero) {
+            if (shape == null) drawCircle(BallBase, 25f, Offset.Zero)
+            else drawPath(shape, BallBase)
+            drawCircle(Color(0xFF84909C), 19.3f, Offset.Zero)
+            drawCircle(Color(0xFFC9D3DB), 16.4f, Offset.Zero)
+            drawCircle(Color.White, 13.6f, Offset(3.9f * amount, 0f))
+
+            if (shape != null && kind != ActionKind.NONE) {
+                val marker = Offset(maxOf(tip, 27f), 0f)
+                clipPath(shape) {
+                    rotate(-angle, marker) {
+                        drawActionGlyph(
+                            kind, Color.White.copy(alpha = (pull * 2.15f).coerceAtMost(.88f)),
+                            marker, 12f, appIcon,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun liquidOutline(pull: Float, tip: Float): Path {
+    val blend = sqrt((19f * pull / 18f).coerceAtMost(1f))
+    val baseAngle = .04f + 1.02f * blend
+    val lobeAngle = .04f + 1.19f * blend
+    val x = 25f * cos(baseAngle)
+    val y = 25f * sin(baseAngle)
+    val u = tip + 10f * cos(lobeAngle)
+    val v = 10f * sin(lobeAngle)
+    val neck = (u - x) * .39f
+    val degrees = 180f / PI.toFloat()
+    return Path().apply {
+        moveTo(x, y)
+        arcTo(Rect(-25f, -25f, 25f, 25f), baseAngle * degrees, 360f - 2f * baseAngle * degrees, false)
+        cubicTo(
+            x + neck * sin(baseAngle), -y + neck * cos(baseAngle),
+            u - neck * sin(lobeAngle), -v - neck * cos(lobeAngle),
+            u, -v,
+        )
+        arcTo(Rect(tip - 10f, -10f, tip + 10f, 10f), -lobeAngle * degrees, 2f * lobeAngle * degrees, false)
+        cubicTo(
+            u - neck * sin(lobeAngle), v + neck * cos(lobeAngle),
+            x + neck * sin(baseAngle), y - neck * cos(baseAngle),
+            x, y,
+        )
+        close()
     }
 }
