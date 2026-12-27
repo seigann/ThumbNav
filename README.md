@@ -1,23 +1,23 @@
 # ThumbNav · 小白点
 
-小白点 0.2 是 Android 16 平板上的屏幕内导航。双手握持 G9 时，可以从小白点发起返回、主屏幕、最近任务和快捷设置。菜单和手势可分别改绑到系统动作或设备上可启动的应用。
+小白点 0.2.1 是 Android 16 平板上的屏幕内导航。双手握持 G9 时，可以从小白点发起返回、主屏幕、最近任务、应用搜索和快捷设置。菜单和手势可分别改绑到系统动作或设备上可启动的应用。
 
 ## 构建
 
 需要 JDK 17 和 [Android SDK 命令行工具](https://developer.android.com/studio#command-line-tools-only)。本版使用 Temurin 17.0.21.1+2 和命令行工具 22.0。阅读并接受适用的 Android SDK 许可后，安装 `platforms;android-36`（修订版 2）和 `build-tools;36.0.0`。设置当前终端的 `JAVA_HOME` 和 `ANDROID_HOME` 指向各自的安装目录。
 
 ```sh
-./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
 ```
 
-APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。工程使用 [AGP 9.2.0](https://developer.android.com/build/releases/agp-9-2-0-release-notes)、Gradle 9.4.1、AGP 内置 Kotlin 2.2.10、同版本 Compose 编译器和稳定版 Compose BOM 2026.02.00。Wrapper 对发行包启用 SHA-256 校验。依赖从 Google Maven、Maven Central 和 Gradle Plugin Portal 解析。
+Release 未签名产物位于 `app/build/outputs/apk/release/app-release-unsigned.apk`。正式分发包使用专用发布证书签名。工程使用 [AGP 9.2.0](https://developer.android.com/build/releases/agp-9-2-0-release-notes)、Gradle 9.4.1、AGP 内置 Kotlin 2.2.10、同版本 Compose 编译器和稳定版 Compose BOM 2026.02.00。Wrapper 对发行包启用 SHA-256 校验。依赖从 Google Maven、Maven Central 和 Gradle Plugin Portal 解析。
 
 应用运行依赖使用稳定版本。AGP 的构建进程会解析上游自带的 Jetifier 1.0.0-beta10。项目未启用 Jetifier 转换，APK 不包含该构建工具。
 
 ## 授权与使用
 
 1. 打开「小白点」，点「打开无障碍设置」，找到「小白点」并手动启用服务。
-2. 回到应用确认「显示小白点」已开启。单击打开快捷菜单，双击打开最近任务。左滑返回，上滑回桌面，下滑打开快捷设置，右滑默认留空。滑动在松手时执行。原地按住约半秒，震动后保持按住即可移位，松手保存位置。
+2. 回到应用确认「显示小白点」已开启。单击打开快捷菜单，双击打开最近任务。左滑返回，上滑回桌面，下滑打开系统应用搜索，右滑默认留空。下滑可改绑控制中心，快捷菜单下方默认仍是控制中心。滑动在松手时执行。原地按住约半秒，震动后保持按住即可移位，松手保存位置。
 3. 在应用里点「请求添加快捷磁贴」，按系统提示确认。也可打开控制中心的编辑页面手动添加。磁贴控制悬浮球的显示和隐藏，保留无障碍授权及设置。
 
 ## 固定与收纳
@@ -30,7 +30,13 @@ APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。工程使用 [AGP 9.2.0
 
 使用同签名 APK 覆盖安装可保留显示开关、位置、边距、外观、震动和其他绑定。原来「上滑停稳」的绑定迁到双击，原本留空的仍留空，已有双击设置优先。旧吸附选项保留在原数据中，新固定和收纳使用独立设置。
 
+## 0.2.1 发布说明
+
+新增下滑「搜索应用」。在联想 Y700 使用桌面任务栏自身的原生搜索，点输入框可弹出键盘。已有明确保存的手势和菜单绑定仍有效。升级旧版时使用与已安装应用相同的证书可保留设置。正式分发包与原调试证书签名的设备升级包分别使用各自的更新链。
+
 ## 系统兼容
+
+应用搜索使用 Android 的 `GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS`。不同桌面可能显示应用列表或不提供该动作。系统不支持时，小白点会显示提示。应用搜索的界面、匹配及排序由系统桌面提供。
 
 快捷设置使用 Android 系统动作 `GLOBAL_ACTION_QUICK_SETTINGS`。系统拒绝动作时会显示提示。控制中心的界面和实际入口取决于设备系统。
 

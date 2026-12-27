@@ -60,6 +60,13 @@ internal class SystemActions(private val service: AccessibilityService) {
                 if (!openApp(binding.packageName)) service.message(R.string.app_unavailable)
                 return
             }
+            ActionKind.SEARCH_APPS -> {
+                val available = service.systemActions.map { it.id }
+                if (!performAppSearch(available, service::performGlobalAction)) {
+                    service.message(R.string.app_search_unavailable)
+                }
+                return
+            }
             ActionKind.BACK -> AccessibilityService.GLOBAL_ACTION_BACK
             ActionKind.HOME -> AccessibilityService.GLOBAL_ACTION_HOME
             ActionKind.RECENTS -> AccessibilityService.GLOBAL_ACTION_RECENTS
@@ -86,6 +93,11 @@ internal class SystemActions(private val service: AccessibilityService) {
         launcher.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         return service.startSafely(launcher)
     }
+}
+
+internal fun performAppSearch(availableActions: List<Int>, perform: (Int) -> Boolean): Boolean {
+    val action = AccessibilityService.GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS
+    return action in availableActions && perform(action)
 }
 
 internal fun Context.openAccessibilitySettings() {

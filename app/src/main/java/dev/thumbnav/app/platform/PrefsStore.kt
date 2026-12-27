@@ -96,13 +96,21 @@ internal class PrefsStore(context: Context) {
                 val old = before.bindings[slot] ?: fallback
                 val new = after.bindings[slot] ?: fallback
                 if (old != new) {
-                    val binding = new.normalized()
-                    values[Keys.kinds.getValue(slot)] = binding.kind.name
-                    values[Keys.packages.getValue(slot)] = binding.packageName
+                    values.saveBinding(slot, new)
                 }
             }
         }
     }
+}
+
+internal fun MutablePreferences.saveBinding(slot: Slot, binding: Binding) {
+    if (slot == Slot.SWIPE_DOWN) {
+        remove(Keys.previousSystemSearch)
+        remove(Keys.previousLocalSearch)
+    }
+    val stored = binding.normalized()
+    this[Keys.kinds.getValue(slot)] = stored.kind.name
+    this[Keys.packages.getValue(slot)] = stored.packageName
 }
 
 internal fun decodePrefs(values: Preferences): Prefs {
@@ -117,18 +125,23 @@ internal fun decodePrefs(values: Preferences): Prefs {
         haptics = values[Keys.haptics] ?: defaults.haptics,
         bindings = Slot.entries.associateWith { slot ->
             val kindName = values[Keys.kinds.getValue(slot)]
-            val kind = ActionKind.entries.firstOrNull { it.name == kindName }
-            if (kind == null) {
-                defaults.bindings.getValue(slot)
-            } else {
-                Binding(kind, values[Keys.packages.getValue(slot)].orEmpty()).normalized()
+            // Older search selections map to Android's system action. Keep all other bindings intact.
+            val kind = if (slot == Slot.SWIPE_DOWN &&
+                (values[Keys.previousSystemSearch] == true || values[Keys.previousLocalSearch] == true ||
+                    kindName == "LOCAL_APP_SEARCH")
+            ) ActionKind.SEARCH_APPS else ActionKind.entries.firstOrNull {
+                it.name == kindName && (it != ActionKind.SEARCH_APPS || slot == Slot.SWIPE_DOWN)
             }
+            if (kind == null) defaults.bindings.getValue(slot)
+            else Binding(kind, values[Keys.packages.getValue(slot)].orEmpty()).normalized()
         },
     )
 }
 
 private object Keys {
     val enabled = booleanPreferencesKey("enabled")
+    val previousSystemSearch = booleanPreferencesKey("trial_search_down")
+    val previousLocalSearch = booleanPreferencesKey("local_search_down")
     val ballDp = intPreferencesKey("ball_dp")
     val touchDp = intPreferencesKey("touch_dp")
     val idleAlpha = floatPreferencesKey("idle_alpha")

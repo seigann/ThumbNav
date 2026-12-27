@@ -53,7 +53,6 @@ import dev.thumbnav.app.ui.FloatingBall
 import dev.thumbnav.app.ui.QuickMenu
 import dev.thumbnav.app.ui.VirtualBoundsPreview
 import java.io.IOException
-import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -69,9 +68,8 @@ internal object BoundsPreviewRequest {
 
 internal class OverlayController(
     private val service: AccessibilityService,
-    private val diagnostics: OverlayDiagnostics,
 ) {
-    private val windows = OverlayWindows(service, diagnostics)
+    private val windows = OverlayWindows(service)
     private val tracker = GestureTracker()
     private val actions = SystemActions(service)
     private val store = PrefsStore(service)
@@ -146,11 +144,9 @@ internal class OverlayController(
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    diagnostics.event("screen-off")
                     synchronize(WakeSignal.SCREEN_OFF)
                 }
                 Intent.ACTION_SCREEN_ON -> {
-                    diagnostics.event("screen-on")
                     synchronize(WakeSignal.SCREEN_ON)
                 }
             }
@@ -159,7 +155,6 @@ internal class OverlayController(
     private val unlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != Intent.ACTION_USER_PRESENT) return
-            diagnostics.event("user-present")
             synchronize(WakeSignal.USER_PRESENT)
         }
     }
@@ -237,15 +232,7 @@ internal class OverlayController(
         val nextMode = wake.gate.overlayMode(loaded && prefs.enabled)
         val modeChanged = mode != nextMode
         mode = nextMode
-        val unavailable = when {
-            !loaded -> "overlay-preferences-loading"
-            !prefs.enabled -> "overlay-disabled"
-            wake.gate == ScreenGate.OFF -> "overlay-screen-off"
-            wake.gate == ScreenGate.UNKNOWN -> "overlay-keyguard-unknown"
-            else -> null
-        }
-        if (unavailable != null) {
-            diagnostics.gate(unavailable)
+        if (nextMode == OverlayMode.HIDDEN) {
             clearWindows()
             return
         }
@@ -263,11 +250,9 @@ internal class OverlayController(
         }
         val geometryNow = windows.geometry()
         if (geometryNow.widthDp < prefs.touchDp || geometryNow.heightDp < prefs.touchDp) {
-            diagnostics.gate("overlay-viewport-too-small")
             clearWindows()
             return
         }
-        diagnostics.gate(if (nextMode == OverlayMode.ARTWORK_ONLY) "overlay-keyguard-artwork" else "overlay-eligible")
         val landscapeNow = isLandscape()
         val rotationNow = display?.rotation ?: -1
         val placement = placementFor(landscapeNow)
@@ -294,7 +279,6 @@ internal class OverlayController(
             return
         }
 
-        val restoringWindows = geometry == null
         if (!sameLayout && !dragWrite) {
             resetInteraction()
             pendingPosition = null
@@ -331,18 +315,15 @@ internal class OverlayController(
                     )
                 }
             }
-            if (restoringWindows) diagnostics.event("overlay-restored-${signal.name.lowercase(Locale.ROOT)}")
             if (nextMode == OverlayMode.INTERACTIVE) {
                 idle = false
                 touchActivityEnded()
                 updatePreview(BoundsPreviewRequest.placement.value)
             }
         } catch (_: WindowManager.BadTokenException) {
-            diagnostics.event("ball-window-bad-token")
             geometry = null
             if (nextMode == OverlayMode.INTERACTIVE) service.message(R.string.overlay_unavailable)
         } catch (_: WindowManager.InvalidDisplayException) {
-            diagnostics.event("ball-window-invalid-display")
             geometry = null
             if (nextMode == OverlayMode.INTERACTIVE) service.message(R.string.overlay_unavailable)
         }
@@ -392,17 +373,10 @@ internal class OverlayController(
 
     private fun receive(event: MotionEvent): Boolean {
         if (!requireInteraction()) return false
-        val viewport = geometry ?: run {
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) diagnostics.event("touch-down-no-viewport")
-            return false
-        }
+        val viewport = geometry ?: return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (menuVisible) {
-                    diagnostics.event("touch-down-menu-open")
-                    return false
-                }
-                diagnostics.event("touch-down")
+                if (menuVisible) return false
                 if (pointerId != MotionEvent.INVALID_POINTER_ID) cancelCapture()
                 feedbackResetKey++
                 touchBindings = prefs.bindings
@@ -430,7 +404,6 @@ internal class OverlayController(
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
                 val index = event.findPointerIndex(pointerId)
                 if (index < 0) {
-                    if (event.actionMasked == MotionEvent.ACTION_UP) diagnostics.event("touch-up-no-capture")
                     cancelCapture()
                     return true
                 }
@@ -449,7 +422,6 @@ internal class OverlayController(
                 )
                 track(event.eventTime, offset)
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
-                    diagnostics.event("touch-up")
                     pointerId = MotionEvent.INVALID_POINTER_ID
                     accept(tracker.up(event.eventTime, offset.x, offset.y))
                     touchActivityEnded()
@@ -457,12 +429,10 @@ internal class OverlayController(
             }
             MotionEvent.ACTION_POINTER_UP -> {
                 if (event.getPointerId(event.actionIndex) == pointerId) {
-                    diagnostics.event("touch-primary-pointer-lifted")
                     cancelCapture()
                 }
             }
             MotionEvent.ACTION_CANCEL -> {
-                diagnostics.event("touch-cancel")
                 cancelCapture()
             }
         }
@@ -687,11 +657,9 @@ internal class OverlayController(
                 }
             }
         } catch (_: WindowManager.BadTokenException) {
-            diagnostics.event("menu-window-bad-token")
             completeMenu(runAction = false)
             service.message(R.string.overlay_unavailable)
         } catch (_: WindowManager.InvalidDisplayException) {
-            diagnostics.event("menu-window-invalid-display")
             completeMenu(runAction = false)
             service.message(R.string.overlay_unavailable)
         }

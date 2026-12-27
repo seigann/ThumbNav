@@ -1,6 +1,6 @@
 package dev.thumbnav.app.model
 
-enum class ActionKind { NONE, BACK, HOME, RECENTS, QUICK_SETTINGS, APP }
+enum class ActionKind { NONE, BACK, HOME, RECENTS, QUICK_SETTINGS, APP, SEARCH_APPS }
 
 data class Binding(val kind: ActionKind, val packageName: String = "")
 
@@ -47,7 +47,7 @@ val DefaultPrefs = Prefs(
         Slot.SWIPE_LEFT to Binding(ActionKind.BACK),
         Slot.SWIPE_RIGHT to Binding(ActionKind.NONE),
         Slot.SWIPE_UP to Binding(ActionKind.HOME),
-        Slot.SWIPE_DOWN to Binding(ActionKind.QUICK_SETTINGS),
+        Slot.SWIPE_DOWN to Binding(ActionKind.SEARCH_APPS),
         Slot.DOUBLE_TAP to Binding(ActionKind.RECENTS),
         Slot.MENU_TOP to Binding(ActionKind.HOME),
         Slot.MENU_LEFT to Binding(ActionKind.BACK),

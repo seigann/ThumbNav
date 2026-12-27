@@ -12,8 +12,8 @@ android {
         applicationId = "dev.thumbnav.app"
         minSdk = 36
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.2"
+        versionCode = 9
+        versionName = "0.2.1"
     }
 
     buildFeatures {

@@ -22,7 +22,6 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 
 internal class OverlayWindows(
     private val context: Context,
-    private val diagnostics: OverlayDiagnostics,
 ) : SavedStateRegistryOwner {
     private val manager = context.getSystemService(WindowManager::class.java)
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -72,7 +71,7 @@ internal class OverlayWindows(
                 }
             }
             if (inputRect != null && input == null) {
-                input = InputView(context, onTouch, onCaptureLost, diagnostics).also {
+                input = InputView(context, onTouch, onCaptureLost).also {
                     manager.addView(it, params(inputRect, INPUT_FLAGS, "Touch"))
                 }
             }
@@ -104,7 +103,6 @@ internal class OverlayWindows(
         try {
             addComposeWindow(root, rect, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, "Menu")
             menu = child
-            diagnostics.event("menu-window-added")
             artwork?.visibility = View.INVISIBLE
             input?.visibility = View.INVISIBLE
         } catch (failure: RuntimeException) {
@@ -119,7 +117,6 @@ internal class OverlayWindows(
         val root = current.parent as? MenuFrame ?: return
         root.forgetFocus()
         manager.removeViewImmediate(root)
-        diagnostics.event("menu-window-removed")
         current.disposeComposition()
         artwork?.visibility = View.VISIBLE
         input?.visibility = View.VISIBLE
@@ -209,7 +206,6 @@ internal class OverlayWindows(
         context: Context,
         private val receive: (MotionEvent) -> Boolean,
         private val onCaptureLost: () -> Unit,
-        private val diagnostics: OverlayDiagnostics,
     ) : View(context) {
         init {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -224,18 +220,7 @@ internal class OverlayWindows(
 
         override fun onWindowVisibilityChanged(visibility: Int) {
             super.onWindowVisibilityChanged(visibility)
-            diagnostics.event(if (visibility == VISIBLE) "touch-window-visible" else "touch-window-hidden")
             if (visibility != VISIBLE) onCaptureLost()
-        }
-
-        override fun onAttachedToWindow() {
-            super.onAttachedToWindow()
-            diagnostics.event("touch-window-attached")
-        }
-
-        override fun onDetachedFromWindow() {
-            diagnostics.event("touch-window-detached")
-            super.onDetachedFromWindow()
         }
     }
 
