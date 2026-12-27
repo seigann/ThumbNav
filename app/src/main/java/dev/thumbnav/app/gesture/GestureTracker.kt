@@ -11,7 +11,7 @@ data class DpOffset(val x: Float, val y: Float) {
 
 enum class Direction { LEFT, RIGHT, UP, DOWN }
 
-enum class GesturePhase { IDLE, PRESSED, SWIPING, DRAGGING, COMMITTED }
+enum class GesturePhase { IDLE, PRESSED, SWIPING, DRAGGING }
 
 data class GestureState(
     val phase: GesturePhase,
@@ -23,7 +23,7 @@ data class GestureState(
 sealed interface GestureEvent {
     object OpenMenu : GestureEvent
     data class Swipe(val direction: Direction) : GestureEvent
-    object HoldUp : GestureEvent
+    object DoubleTap : GestureEvent
     data class Place(val offsetDp: DpOffset) : GestureEvent
 }
 
@@ -33,64 +33,80 @@ data class GestureUpdate(val state: GestureState, val event: GestureEvent? = nul
  * Tracks one captured pointer on a single thread. All times use the same monotonic clock.
  * Every move and up carries the pointer displacement from down in screen-aligned dp.
  * Deliver samples in order, including the final up coordinates, and schedule tick at
- * state.nextDeadlineMs. Cancel the scheduled callback when the deadline changes or is cleared.
- * Only tick can unlock dragging or commit a hold. Dispatch each returned event once.
- * Call cancel on capture loss, focus loss, rotation, or overlay teardown.
+ * state.nextDeadlineMs, even in IDLE with no captured pointer. Replace or remove the
+ * callback when the deadline changes. Dispatch each returned event once.
+ * Call cancel on capture loss, focus loss, rotation, binding changes, or overlay teardown.
  */
 class GestureTracker {
     private var phase = GesturePhase.IDLE
     private var direction: Direction? = null
-    private var deadlineMs: Long? = null
+    private var dragDeadlineMs: Long? = null
+    private var firstTapDeadlineMs: Long? = null
+    private var secondTap = false
     private var lastTimeMs = Long.MIN_VALUE
     private var pointer = DpOffset.Zero
-    private var holdAnchor = DpOffset.Zero
     private var dragOrigin = DpOffset.Zero
     private var enabledSwipes = emptySet<Direction>()
-    private var holdUpEnabled = false
 
-    /** Pass enabled bindings for this touch. An empty swipe set still allows tap and drag. */
-    fun down(timeMs: Long, enabledSwipes: Set<Direction>, holdUpEnabled: Boolean): GestureUpdate {
+    /**
+     * Pass only available bindings. A second down at the deadline qualifies if processed
+     * before a due tick. A late down commits the pending menu and leaves the tracker idle.
+     */
+    fun down(timeMs: Long, enabledSwipes: Set<Direction>, doubleTapEnabled: Boolean): GestureUpdate {
         if (phase != GesturePhase.IDLE || timeMs < lastTimeMs) return update()
         lastTimeMs = timeMs
+        val pending = if (doubleTapEnabled) firstTapDeadlineMs else null
+        if (pending != null && timeMs > pending) {
+            reset()
+            return update(GestureEvent.OpenMenu)
+        }
+        secondTap = pending != null
+        firstTapDeadlineMs = if (doubleTapEnabled && !secondTap) timeMs + DOUBLE_TAP_WINDOW_MS else null
         this.enabledSwipes = enabledSwipes.toSet()
-        this.holdUpEnabled = holdUpEnabled
         phase = GesturePhase.PRESSED
         pointer = DpOffset.Zero
-        deadlineMs = timeMs + DRAG_DELAY_MS
+        dragDeadlineMs = timeMs + DRAG_DELAY_MS
         return update()
     }
 
     fun move(timeMs: Long, dxDp: Float, dyDp: Float): GestureUpdate {
-        if (acceptTime(timeMs)) trackPosition(timeMs, DpOffset(dxDp, dyDp))
+        if (acceptPointerTime(timeMs)) {
+            unlockDragIfDue(timeMs)
+            trackPosition(DpOffset(dxDp, dyDp))
+        }
         return update()
     }
 
     fun up(timeMs: Long, dxDp: Float, dyDp: Float): GestureUpdate {
-        if (!acceptTime(timeMs)) return update()
-        trackPosition(timeMs, DpOffset(dxDp, dyDp))
+        if (!acceptPointerTime(timeMs)) return update()
+        unlockDragIfDue(timeMs)
+        trackPosition(DpOffset(dxDp, dyDp))
+        val pending = firstTapDeadlineMs?.takeIf { phase == GesturePhase.PRESSED && timeMs < it }
         val event = when (phase) {
-            GesturePhase.PRESSED -> GestureEvent.OpenMenu
+            GesturePhase.PRESSED -> when {
+                secondTap -> GestureEvent.DoubleTap
+                pending == null -> GestureEvent.OpenMenu
+                else -> null
+            }
             GesturePhase.SWIPING -> direction?.takeIf { it in enabledSwipes }?.let { GestureEvent.Swipe(it) }
             GesturePhase.DRAGGING -> GestureEvent.Place(dragOffset())
-            GesturePhase.COMMITTED, GesturePhase.IDLE -> null
+            GesturePhase.IDLE -> null
         }
         reset()
+        firstTapDeadlineMs = pending
         return update(event)
     }
 
     fun tick(timeMs: Long): GestureUpdate {
-        val deadline = deadlineMs ?: return update()
-        if (timeMs < deadline || !acceptTime(timeMs)) return update()
-
-        deadlineMs = null
-        if (phase == GesturePhase.PRESSED) {
-            dragOrigin = pointer
-            phase = GesturePhase.DRAGGING
-            return update()
+        val deadline = nextDeadlineMs() ?: return update()
+        if (timeMs < deadline || timeMs < lastTimeMs) return update()
+        lastTimeMs = timeMs
+        if (phase == GesturePhase.IDLE) {
+            reset()
+            return update(GestureEvent.OpenMenu)
         }
-        phase = GesturePhase.COMMITTED
-        direction = null
-        return update(GestureEvent.HoldUp)
+        unlockDragIfDue(timeMs)
+        return update()
     }
 
     fun cancel(): GestureUpdate {
@@ -98,29 +114,33 @@ class GestureTracker {
         return update()
     }
 
-    private fun acceptTime(timeMs: Long): Boolean {
+    private fun acceptPointerTime(timeMs: Long): Boolean {
         if (phase == GesturePhase.IDLE || timeMs < lastTimeMs) return false
         lastTimeMs = timeMs
         return true
     }
 
-    private fun trackPosition(timeMs: Long, next: DpOffset) {
-        if (phase == GesturePhase.COMMITTED) return
+    private fun unlockDragIfDue(timeMs: Long) {
+        val deadline = dragDeadlineMs ?: return
+        if (timeMs < deadline) return
+        // If input arrives before the timer callback, unlock from the last known pointer.
+        dragOrigin = pointer
+        phase = GesturePhase.DRAGGING
+        dragDeadlineMs = null
+        firstTapDeadlineMs = null
+    }
+
+    private fun trackPosition(next: DpOffset) {
         pointer = next
         if (phase == GesturePhase.DRAGGING) return
         if (phase == GesturePhase.PRESSED) {
             if (hypot(next.x, next.y) < TAP_SLOP_DP) return
             phase = GesturePhase.SWIPING
-            deadlineMs = null
+            dragDeadlineMs = null
+            firstTapDeadlineMs = null
         }
 
         direction = classify(next)
-        if (direction != Direction.UP || !holdUpEnabled) {
-            deadlineMs = null
-        } else if (deadlineMs == null || hypot(next.x - holdAnchor.x, next.y - holdAnchor.y) > HOLD_SLOP_DP) {
-            holdAnchor = next
-            deadlineMs = timeMs + HOLD_DELAY_MS
-        }
     }
 
     private fun classify(offset: DpOffset): Direction? {
@@ -138,8 +158,12 @@ class GestureTracker {
     private fun reset() {
         phase = GesturePhase.IDLE
         direction = null
-        deadlineMs = null
+        dragDeadlineMs = null
+        firstTapDeadlineMs = null
+        secondTap = false
     }
+
+    private fun nextDeadlineMs() = if (phase == GesturePhase.IDLE) firstTapDeadlineMs else dragDeadlineMs
 
     private fun dragOffset() = DpOffset(pointer.x - dragOrigin.x, pointer.y - dragOrigin.y)
 
@@ -152,7 +176,7 @@ class GestureTracker {
             GesturePhase.DRAGGING -> dragOffset()
             else -> DpOffset.Zero
         }
-        return GestureUpdate(GestureState(phase, direction, offset, deadlineMs), event)
+        return GestureUpdate(GestureState(phase, direction, offset, nextDeadlineMs()), event)
     }
 
     private companion object {
@@ -160,8 +184,7 @@ class GestureTracker {
         const val HORIZONTAL_THRESHOLD_DP = 28f
         const val VERTICAL_THRESHOLD_DP = 30f
         const val AXIS_RATIO = 1.15f
-        const val HOLD_SLOP_DP = 2f
-        const val HOLD_DELAY_MS = 350L
+        const val DOUBLE_TAP_WINDOW_MS = 250L
         const val DRAG_DELAY_MS = 500L
     }
 }
