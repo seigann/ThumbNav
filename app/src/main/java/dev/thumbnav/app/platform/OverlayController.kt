@@ -45,6 +45,7 @@ import dev.thumbnav.app.model.DefaultPrefs
 import dev.thumbnav.app.model.Placement
 import dev.thumbnav.app.model.Prefs
 import dev.thumbnav.app.model.Slot
+import dev.thumbnav.app.model.StashEdge
 import dev.thumbnav.app.ui.FloatingBall
 import dev.thumbnav.app.ui.QuickMenu
 import dev.thumbnav.app.ui.VirtualBoundsPreview
@@ -102,7 +103,7 @@ internal class OverlayController(
     private var pull by mutableStateOf(DpOffset.Zero)
     private var idle by mutableStateOf(false)
     private var deadlineMs: Long? = null
-    private var settleAnimator: ValueAnimator? = null
+    private var stashAnimator: ValueAnimator? = null
     private var menuSession: Any? = null
     private val menuVisible get() = menuSession != null
     private var menuExpanded by mutableStateOf(false)
@@ -111,13 +112,21 @@ internal class OverlayController(
     private var menuAction: Binding? = null
     private var previewBounds by mutableStateOf(ComposeRect.Zero)
 
+    private fun placementFor(landscape: Boolean) = if (landscape) prefs.landscape else prefs.portrait
+
     private val tick = Runnable {
         deadlineMs = null
-        if (pointerId != MotionEvent.INVALID_POINTER_ID && requireInteraction()) {
+        if (requireInteraction()) {
             accept(tracker.tick(SystemClock.uptimeMillis()))
         }
     }
-    private val dim = Runnable { if (requireInteraction()) idle = true }
+    private val dim = Runnable {
+        if (requireInteraction() && !menuVisible && pointerId == MotionEvent.INVALID_POINTER_ID) {
+            idle = true
+            val placement = placementFor(landscape)
+            if (!placement.pinned) stash(placement.stashEdge)
+        }
+    }
     private val menuFallback = Runnable { completeMenu() }
     private val wakeCheck = Runnable { synchronize(WakeSignal.RECHECK) }
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -171,9 +180,13 @@ internal class OverlayController(
         )
         scope.launch {
             store.prefs.collect {
+                val bindingsChanged = prefs.bindings != it.bindings
+                val ballSizeChanged = prefs.ballDp != it.ballDp
                 prefs = it
                 loaded = true
                 synchronize()
+                if (bindingsChanged) cancelCapture()
+                if (ballSizeChanged && idle && mode == OverlayMode.INTERACTIVE) refreshIdlePosition()
             }
         }
         scope.launch { BoundsPreviewRequest.placement.collect(::updatePreview) }
@@ -183,7 +196,10 @@ internal class OverlayController(
 
     fun interrupt() {
         resetInteraction()
+        placeVisual(restingCenter)
+        idle = false
         synchronize()
+        touchActivityEnded()
     }
 
     fun destroy() {
@@ -245,24 +261,31 @@ internal class OverlayController(
             return
         }
         diagnostics.gate(if (nextMode == OverlayMode.ARTWORK_ONLY) "overlay-keyguard-artwork" else "overlay-eligible")
-        val landscapeNow = service.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val landscapeNow = isLandscape()
         val rotationNow = display?.rotation ?: -1
-        val placement = if (landscapeNow) prefs.landscape else prefs.portrait
+        val placement = placementFor(landscapeNow)
         val sameViewport = geometryNow == geometry && landscapeNow == landscape && rotationNow == rotation
-        val sameLayout = sameViewport && placement == lastPlacement && prefs.touchDp == layoutTouchDp
+        val previousPlacement = lastPlacement
+        val sameLayout = sameViewport && prefs.touchDp == layoutTouchDp &&
+            previousPlacement != null && placement.hasSameAnchorLayout(previousPlacement)
 
         val saved = pendingPosition
         // DataStore can emit the previous drop while a newer one is still being written.
         val dragWrite = isDragPositionWriteback(
-            sameViewport && prefs.touchDp == layoutTouchDp, saved, lastPlacement, placement,
+            sameViewport && prefs.touchDp == layoutTouchDp, saved, previousPlacement, placement,
         )
         if (dragWrite) {
-            lastPlacement = placement
             if (saved != null && placement.x == saved.x && placement.y == saved.y) {
                 pendingPosition = null
             }
         }
-        if (!modeChanged && (sameLayout || dragWrite)) return
+        lastPlacement = placement
+        if (!modeChanged && (sameLayout || dragWrite)) {
+            if (idle && mode == OverlayMode.INTERACTIVE &&
+                (placement.pinned != previousPlacement?.pinned || placement.stashEdge != previousPlacement?.stashEdge)
+            ) refreshIdlePosition()
+            return
+        }
 
         val restoringWindows = geometry == null
         if (!sameLayout && !dragWrite) {
@@ -272,7 +295,6 @@ internal class OverlayController(
             landscape = landscapeNow
             rotation = rotationNow
             layoutTouchDp = prefs.touchDp
-            lastPlacement = placement
             val updatedLayout = layout(geometryNow, placement)
             docking = updatedLayout
             restingCenter = updatedLayout.restore(
@@ -301,6 +323,7 @@ internal class OverlayController(
             }
             if (restoringWindows) diagnostics.event("overlay-restored-${signal.name.lowercase(Locale.ROOT)}")
             if (nextMode == OverlayMode.INTERACTIVE) {
+                idle = false
                 touchActivityEnded()
                 updatePreview(BoundsPreviewRequest.placement.value)
             }
@@ -328,9 +351,13 @@ internal class OverlayController(
 
     private fun canInteract(): Boolean {
         if (destroyed || !loaded || !prefs.enabled || mode != OverlayMode.INTERACTIVE) return false
-        val displayOn = displays.getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_ON
-        return mode.permitsInteraction(screenGate(displayOn, power.isInteractive, readKeyguard()))
+        val display = displays.getDisplay(Display.DEFAULT_DISPLAY) ?: return false
+        if (display.rotation != rotation || isLandscape() != landscape) return false
+        return mode.permitsInteraction(screenGate(display.state == Display.STATE_ON, power.isInteractive, readKeyguard()))
     }
+
+    private fun isLandscape() =
+        service.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     private fun requireInteraction(): Boolean {
         if (canInteract()) return true
@@ -348,7 +375,7 @@ internal class OverlayController(
             (placement.right * bounds.width() - (bounds.right - safe.right)) / safe.width(),
             (placement.top * bounds.height() - (safe.top - bounds.top)) / safe.height(),
             (placement.bottom * bounds.height() - (bounds.bottom - safe.bottom)) / safe.height(),
-            placement.snap,
+            false,
         )
     }
 
@@ -365,14 +392,13 @@ internal class OverlayController(
                     return false
                 }
                 diagnostics.event("touch-down")
-                cancelCapture()
-                settleAnimator?.end()
-                settleAnimator = null
-                downCenter = visualCenter
-                restingCenter = visualCenter
+                if (pointerId != MotionEvent.INVALID_POINTER_ID) cancelCapture()
+                stopStashAnimation()
+                downCenter = restingCenter
                 pointerId = event.getPointerId(0)
                 downX = event.rawX
                 downY = event.rawY
+                placeVisual(restingCenter)
                 rawOffset = DpOffset.Zero
                 touchBindings = prefs.bindings
                 handler.removeCallbacks(dim)
@@ -381,7 +407,7 @@ internal class OverlayController(
                     tracker.down(
                         event.eventTime,
                         Direction.entries.filterTo(mutableSetOf()) { isBound(it.slot) },
-                        isBound(Slot.HOLD_UP),
+                        isBound(Slot.DOUBLE_TAP),
                     ),
                 )
             }
@@ -463,9 +489,9 @@ internal class OverlayController(
                 }
                 executeTouch(event.direction.slot)
             }
-            GestureEvent.HoldUp -> {
+            GestureEvent.DoubleTap -> {
                 haptic(HapticPulse.COMMIT)
-                executeTouch(Slot.HOLD_UP)
+                executeTouch(Slot.DOUBLE_TAP)
             }
             is GestureEvent.Place -> settle(event.offsetDp)
             null -> Unit
@@ -486,7 +512,8 @@ internal class OverlayController(
         val endpoint = layout.drag(downCenter, offset)
         val settled = layout.settle(endpoint)
         restingCenter = settled.centerDp
-        animateTo(restingCenter)
+        // Release the captured input anchor synchronously, including a same-side drop.
+        placeVisual(restingCenter)
         val saved = DpOffset(
             (viewport.safe.left - viewport.bounds.left + settled.xFraction * viewport.safe.width()) /
                 viewport.bounds.width(),
@@ -510,19 +537,44 @@ internal class OverlayController(
         }
     }
 
-    private fun animateTo(target: DpOffset) {
-        settleAnimator?.cancel()
-        settleAnimator = null
-        val slide = beginBallSnap(visualCenter, target, ::placeVisual) ?: return
-        settleAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 255L
+    private fun stash(edge: StashEdge) {
+        val layout = docking ?: return
+        val viewport = geometry ?: return
+        val target = layout.stash(
+            restingCenter,
+            edge,
+            (viewport.bounds.left - viewport.safe.left) / viewport.density,
+            (viewport.bounds.right - viewport.safe.left) / viewport.density,
+            prefs.ballDp.toFloat(),
+        )
+        stopStashAnimation()
+        if (visualCenter == target) return
+        val slide = BallTravel(visualCenter, target)
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 280L
             interpolator = DecelerateInterpolator()
             addUpdateListener {
                 if (!requireInteraction()) return@addUpdateListener
                 placeVisual(slide.at(it.animatedFraction))
             }
-            start()
         }
+        stashAnimator = animator
+        animator.start()
+    }
+
+    private fun refreshIdlePosition() {
+        val placement = placementFor(landscape)
+        if (placement.pinned) {
+            stopStashAnimation()
+            placeVisual(restingCenter)
+        } else {
+            stash(placement.stashEdge)
+        }
+    }
+
+    private fun stopStashAnimation() {
+        stashAnimator?.cancel()
+        stashAnimator = null
     }
 
     private fun placeVisual(center: DpOffset) {
@@ -540,6 +592,7 @@ internal class OverlayController(
         viewport.safe.left - viewport.bounds.left,
         viewport.safe.top - viewport.bounds.top,
         prefs.touchDp,
+        viewport.bounds.width(),
     )
 
     private fun executeTouch(slot: Slot) {
@@ -552,11 +605,11 @@ internal class OverlayController(
 
     private fun cancelCapture() {
         val wasDragging = phase == GesturePhase.DRAGGING
-        val shouldDim = pointerId != MotionEvent.INVALID_POINTER_ID
+        val hadGesture = pointerId != MotionEvent.INVALID_POINTER_ID || deadlineMs != null
         pointerId = MotionEvent.INVALID_POINTER_ID
         accept(tracker.cancel())
         if (wasDragging) placeVisual(restingCenter)
-        if (shouldDim) touchActivityEnded()
+        if (hadGesture) touchActivityEnded()
     }
 
     private fun captureLost() {
@@ -566,7 +619,9 @@ internal class OverlayController(
 
     private fun touchActivityEnded() {
         handler.removeCallbacks(dim)
-        if (!menuVisible && mode == OverlayMode.INTERACTIVE) handler.postDelayed(dim, 2400L)
+        if (!menuVisible && pointerId == MotionEvent.INVALID_POINTER_ID && mode == OverlayMode.INTERACTIVE) {
+            handler.postDelayed(dim, 2400L)
+        }
     }
 
     private fun openMenu() {
@@ -575,6 +630,8 @@ internal class OverlayController(
         val safe = viewport.safe
         val bounds = viewport.bounds
         val session = Any()
+        cancelCapture()
+        handler.removeCallbacks(dim)
         menuSession = session
         menuExpanded = true
         idle = false
@@ -610,6 +667,10 @@ internal class OverlayController(
                             { if (menuSession === session) beginMenuClose() },
                             menuApps,
                             { if (menuSession === session) completeMenu() },
+                            pinned = placementFor(landscape).pinned,
+                            onTogglePinned = {
+                                if (menuSession === session && menuExpanded && requireInteraction()) togglePinned()
+                            },
                         )
                     }
                 }
@@ -622,6 +683,17 @@ internal class OverlayController(
             diagnostics.event("menu-window-invalid-display")
             completeMenu(runAction = false)
             service.message(R.string.overlay_unavailable)
+        }
+    }
+
+    private fun togglePinned() {
+        val orientation = landscape
+        scope.launch {
+            try {
+                store.togglePinned(orientation)
+            } catch (_: IOException) {
+                service.message(R.string.preferences_unavailable)
+            }
         }
     }
 
@@ -677,8 +749,7 @@ internal class OverlayController(
     }
 
     private fun resetInteraction() {
-        settleAnimator?.cancel()
-        settleAnimator = null
+        stopStashAnimation()
         cancelCapture()
         completeMenu(runAction = false)
         windows.hidePreview()
@@ -703,4 +774,4 @@ private val Direction.slot: Slot
         Direction.DOWN -> Slot.SWIPE_DOWN
     }
 
-private fun BallWindowFrame.toRect() = Rect(left, top, left + size, top + size)
+private fun BallWindowFrame.toRect() = Rect(left, top, right, bottom)

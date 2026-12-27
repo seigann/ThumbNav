@@ -1,10 +1,10 @@
 package dev.thumbnav.app.platform
 
-import dev.thumbnav.app.gesture.DockingLayout
 import dev.thumbnav.app.gesture.DpOffset
 import dev.thumbnav.app.gesture.GestureEvent
 import dev.thumbnav.app.gesture.GestureTracker
 import dev.thumbnav.app.model.DefaultPrefs
+import dev.thumbnav.app.model.StashEdge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -14,90 +14,103 @@ import org.junit.Test
 class BallWindowLayoutTest {
     @Test
     fun sameSideDropRecentersTouchEvenWithoutAnAnimation() {
-        val layout = docking(snap = true)
-        val anchor = layout.restore(0.9f, 0.75f)
+        val anchor = DpOffset(621f, 787.5f)
         val tracker = GestureTracker()
         tracker.down(0, emptySet(), false)
         tracker.tick(500)
         val move = tracker.move(580, 0f, -136f)
-        val endpoint = layout.drag(anchor, move.state.offsetDp)
+        val endpoint = DpOffset(anchor.x, anchor.y + move.state.offsetDp.y)
         val dragging = frames(endpoint, anchor)
         assertEquals(374, dragging.touch.centerY2() / 2 - dragging.artwork.centerY2() / 2)
 
         val event = tracker.up(600, 0f, -136f).event as GestureEvent.Place
-        val target = layout.settle(layout.drag(anchor, event.offsetDp)).centerDp
-        var released = dragging
-        assertNull(beginBallSnap(endpoint, target) { released = frames(it) })
+        val released = frames(DpOffset(anchor.x + event.offsetDp.x, anchor.y + event.offsetDp.y))
         assertAligned(released)
         assertEquals(dragging.artwork, released.artwork)
-        assertEquals(dragging.touch.size, released.touch.size)
+        assertEquals(dragging.touch.width, released.touch.width)
     }
 
     @Test
-    fun crossingScreenAlignsBothWindowsBeforeAndThroughoutSnapAndNextDrag() {
-        val layout = docking(snap = true)
-        val anchor = layout.restore(0.9f, 0.75f)
-        val endpoint = layout.drag(anchor, DpOffset(-390f, -260f))
-        val target = layout.settle(endpoint).centerDp
-        val snap = requireNotNull(beginBallSnap(endpoint, target) { assertAligned(frames(it)) })
-        for (fraction in listOf(0f, 0.3f, 0.65f, 1f)) assertAligned(frames(snap.at(fraction)))
-        assertEquals(target, snap.at(1f))
-
-        val nextAnchor = snap.at(1f)
-        val next = layout.drag(nextAnchor, DpOffset(0f, 175f))
-        val nextTarget = layout.settle(next).centerDp
-        assertNull(beginBallSnap(next, nextTarget) { assertAligned(frames(it)) })
-    }
-
-    @Test
-    fun freePlacementAndCancelledDragReturnInputToTheEffectiveCenter() {
-        val layout = docking(snap = false)
-        val home = layout.restore(0.6f, 0.7f)
+    fun inwardAndCrossSidePlacementUseTheSameFrameAlignmentOnRelease() {
+        val home = DpOffset(621f, 787.5f)
         val tracker = GestureTracker()
         tracker.down(0, emptySet(), false)
         tracker.tick(500)
-        val move = tracker.move(550, -130f, -260f)
-        val endpoint = layout.drag(home, move.state.offsetDp)
+        val move = tracker.move(550, -390f, -260f)
+        val endpoint = DpOffset(home.x + move.state.offsetDp.x, home.y + move.state.offsetDp.y)
         assertFalse(frames(endpoint, home).touch.centerY2() == frames(endpoint, home).artwork.centerY2())
         assertNull(tracker.cancel().event)
-        assertNull(tracker.up(570, -130f, -260f).event)
+        assertNull(tracker.up(570, -390f, -260f).event)
         assertAligned(frames(home))
+        assertAligned(frames(endpoint))
+    }
 
-        val freeTarget = layout.settle(endpoint).centerDp
-        assertNull(beginBallSnap(endpoint, freeTarget) { assertAligned(frames(it)) })
+    @Test
+    fun physicalEdgeClipsTouchWithoutRecenteringArtworkForAllTouchSizes() {
+        val density = 2.75f
+        val screenWidth = 1900
+        val inset = 38
+        val home = DpOffset(350f, 480f)
+        for (touchDp in listOf(52, 60, 80)) {
+            for (physicalCenter in listOf(20, screenWidth - 20)) {
+                val edge = DpOffset((physicalCenter - inset) / density, home.y)
+                val slide = BallTravel(home, edge)
+                for (fraction in listOf(0f, 0.3f, 0.65f, 0.95f, 1f)) {
+                    val frames = ballWindowFrames(
+                        slide.at(fraction), null, density, inset, 47, touchDp, screenWidth,
+                    )
+                    val art = frames.artwork
+                    val touch = frames.touch
+                    val x = art.left + art.width / 2
+                    val unclippedLeft = x - touch.height / 2
+                    assertEquals(unclippedLeft.coerceAtLeast(0), touch.left)
+                    assertEquals((unclippedLeft + touch.height).coerceAtMost(screenWidth), touch.right)
+                    assertEquals(art.centerY2(), touch.centerY2())
+                    assertTrue(x in touch.left until touch.right)
+                }
+                val stashed = ballWindowFrames(edge, null, density, inset, 47, touchDp, screenWidth)
+                assertTrue(stashed.touch.width < stashed.touch.height)
+                assertEquals(physicalCenter, stashed.artwork.left + stashed.artwork.width / 2)
+                val restored = ballWindowFrames(home, null, density, inset, 47, touchDp, screenWidth)
+                assertAligned(restored)
+            }
+        }
     }
 
     @Test
     fun viewportAndOrientationChangesKeepCentersAlignedWithDifferentInsets() {
-        val point = docking(snap = true).restore(0.9f, 0.57f)
-        val differentInsets = ballWindowFrames(point, null, 2.6875f, 19, 47, 60)
-        assertAligned(differentInsets)
-        val landscape = DockingLayout(1080f, 670f, 60f, 0.1f, 0.1f, 0.08f, 0.08f, true)
-            .restore(0.9f, 0.62f)
-        assertAligned(ballWindowFrames(landscape, null, 2.6875f, 42, 3, 60))
+        assertAligned(ballWindowFrames(DpOffset(500f, 550f), null, 2.6875f, 19, 47, 60, 1800))
+        assertAligned(ballWindowFrames(DpOffset(950f, 370f), null, 2.6875f, 42, 3, 60, 2900))
     }
 
     @Test
-    fun previousDropWritebackDoesNotTakeOverASecondDropOrOverrideNewLayout() {
+    fun previousDropWritebackDoesNotTakeOverASecondDropOrOverrideNewMargins() {
         val baseline = DefaultPrefs.portrait
         val earlierDrop = baseline.copy(y = 0.55f)
         val newerDrop = DpOffset(baseline.x, 0.36f)
         assertTrue(isDragPositionWriteback(true, newerDrop, baseline, earlierDrop))
         assertTrue(isDragPositionWriteback(true, newerDrop, earlierDrop, baseline.copy(y = newerDrop.y)))
         assertFalse(isDragPositionWriteback(false, newerDrop, baseline, earlierDrop))
-        assertFalse(isDragPositionWriteback(true, newerDrop, baseline, earlierDrop.copy(snap = false)))
+        assertFalse(isDragPositionWriteback(true, newerDrop, baseline, earlierDrop.copy(left = 0.09f)))
         assertFalse(isDragPositionWriteback(true, null, baseline, earlierDrop))
     }
 
-    private fun docking(snap: Boolean) = DockingLayout(690f, 1050f, 60f, 0.1f, 0.1f, 0.06f, 0.06f, snap)
+    @Test
+    fun pinAndStashPreferenceChangesDoNotInvalidateAnAnchorOrPendingDrop() {
+        val baseline = DefaultPrefs.portrait
+        val pinChanged = baseline.copy(pinned = true, stashEdge = StashEdge.VIRTUAL)
+        assertTrue(baseline.hasSameAnchorLayout(pinChanged))
+        assertTrue(isDragPositionWriteback(true, DpOffset(0.64f, 0.36f), baseline, pinChanged))
+        assertFalse(baseline.hasSameAnchorLayout(pinChanged.copy(x = 0.64f)))
+    }
 
     private fun frames(center: DpOffset, anchor: DpOffset? = null) =
-        ballWindowFrames(center, anchor, 2.75f, 0, 0, 60)
+        ballWindowFrames(center, anchor, 2.75f, 0, 0, 60, 1900)
 
     private fun assertAligned(frames: BallWindowFrames) {
-        assertEquals(frames.artwork.left * 2 + frames.artwork.size, frames.touch.left * 2 + frames.touch.size)
+        assertEquals(frames.artwork.left * 2 + frames.artwork.width, frames.touch.left * 2 + frames.touch.width)
         assertEquals(frames.artwork.centerY2(), frames.touch.centerY2())
     }
 
-    private fun BallWindowFrame.centerY2() = top * 2 + size
+    private fun BallWindowFrame.centerY2() = top * 2 + height
 }
