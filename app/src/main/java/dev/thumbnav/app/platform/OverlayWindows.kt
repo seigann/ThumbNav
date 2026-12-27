@@ -1,0 +1,264 @@
+package dev.thumbnav.app.platform
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.window.OnBackInvokedDispatcher
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import kotlin.math.roundToInt
+
+internal class OverlayWindows(private val context: Context) : SavedStateRegistryOwner {
+    private val manager = context.getSystemService(WindowManager::class.java)
+    private val lifecycleRegistry = LifecycleRegistry(this)
+    private val savedState = SavedStateRegistryController.create(this)
+    override val lifecycle: Lifecycle get() = lifecycleRegistry
+    override val savedStateRegistry get() = savedState.savedStateRegistry
+
+    private var artwork: ComposeView? = null
+    private var input: InputView? = null
+    private var menu: ComposeView? = null
+    private var preview: ComposeView? = null
+
+    init {
+        savedState.performAttach()
+        savedState.performRestore(null)
+        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+    }
+
+    fun geometry(): OverlayGeometry {
+        val metrics = manager.currentWindowMetrics
+        val bounds = metrics.bounds
+        val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+        )
+        val safe = Rect(
+            bounds.left + insets.left,
+            bounds.top + insets.top,
+            bounds.right - insets.right,
+            bounds.bottom - insets.bottom,
+        )
+        return OverlayGeometry(bounds, safe, metrics.density)
+    }
+
+    fun showBall(
+        artworkRect: Rect,
+        inputRect: Rect,
+        onTouch: (MotionEvent) -> Boolean,
+        onCaptureLost: () -> Unit,
+        content: @Composable () -> Unit,
+    ) {
+        if (artwork != null) {
+            moveBall(artworkRect, inputRect)
+            return
+        }
+        try {
+            artwork = compose(content).also { manager.addView(it, params(artworkRect, ART_FLAGS)) }
+            input = InputView(context, onTouch, onCaptureLost).also {
+                manager.addView(it, params(inputRect, INPUT_FLAGS))
+            }
+        } catch (failure: RuntimeException) {
+            removeBall()
+            throw failure
+        }
+    }
+
+    fun moveBall(artworkRect: Rect, inputRect: Rect) {
+        artwork?.let { updateRect(it, artworkRect) }
+        input?.let { updateRect(it, inputRect) }
+    }
+
+    fun showMenu(
+        rect: Rect,
+        onBack: () -> Unit,
+        onFocusLost: () -> Unit,
+        content: @Composable () -> Unit,
+    ) {
+        if (menu != null) return
+        // ComposeView is final. Use a containing Android view to track focus and back.
+        val root = MenuFrame(context, onBack, onFocusLost)
+        val child = compose(content)
+        root.addView(child, android.widget.FrameLayout.LayoutParams(-1, -1))
+        try {
+            manager.addView(root, params(rect, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN))
+            menu = child
+            artwork?.visibility = View.INVISIBLE
+            input?.visibility = View.INVISIBLE
+        } catch (failure: RuntimeException) {
+            child.disposeComposition()
+            throw failure
+        }
+    }
+
+    fun hideMenu() {
+        val current = menu ?: return
+        menu = null
+        val root = current.parent as? MenuFrame ?: return
+        root.forgetFocus()
+        manager.removeViewImmediate(root)
+        current.disposeComposition()
+        artwork?.visibility = View.VISIBLE
+        input?.visibility = View.VISIBLE
+    }
+
+    fun clear() {
+        hideMenu()
+        hidePreview()
+        removeBall()
+    }
+
+    fun showPreview(rect: Rect, content: @Composable () -> Unit) {
+        if (preview != null) return
+        val view = compose(content)
+        manager.addView(view, params(rect, ART_FLAGS))
+        preview = view
+    }
+
+    fun hidePreview() {
+        val view = preview ?: return
+        preview = null
+        manager.removeViewImmediate(view)
+        view.disposeComposition()
+    }
+
+    fun destroy() {
+        clear()
+        lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
+    }
+
+    private fun removeBall() {
+        val inputView = input
+        val artworkView = artwork
+        input = null
+        artwork = null
+        if (inputView != null) manager.removeViewImmediate(inputView)
+        if (artworkView != null) manager.removeViewImmediate(artworkView)
+        artworkView?.disposeComposition()
+    }
+
+    private fun compose(content: @Composable () -> Unit) = ComposeView(context).apply {
+        setViewTreeLifecycleOwner(this@OverlayWindows)
+        setViewTreeSavedStateRegistryOwner(this@OverlayWindows)
+        setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+        setContent(content)
+    }
+
+    private fun updateRect(view: View, rect: Rect) {
+        val layout = view.layoutParams as WindowManager.LayoutParams
+        if (layout.x == rect.left && layout.y == rect.top &&
+            layout.width == rect.width() && layout.height == rect.height()
+        ) return
+        layout.x = rect.left
+        layout.y = rect.top
+        layout.width = rect.width()
+        layout.height = rect.height()
+        manager.updateViewLayout(view, layout)
+    }
+
+    @SuppressLint("RtlHardcoded") // Coordinates are relative to the visual left of the display.
+    private fun params(rect: Rect, flags: Int) = WindowManager.LayoutParams(
+        rect.width(),
+        rect.height(),
+        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        flags,
+        PixelFormat.TRANSLUCENT,
+    ).apply {
+        gravity = Gravity.TOP or Gravity.LEFT
+        x = rect.left
+        y = rect.top
+        fitInsetsTypes = 0
+        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+    }
+
+    private class InputView(
+        context: Context,
+        private val receive: (MotionEvent) -> Boolean,
+        private val onCaptureLost: () -> Unit,
+    ) : View(context) {
+        init {
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+
+        @SuppressLint("ClickableViewAccessibility") // Raw pointer surface; settings use native controls.
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(event)
+            return receive(event)
+        }
+
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            super.onWindowVisibilityChanged(visibility)
+            if (visibility != VISIBLE) onCaptureLost()
+        }
+    }
+
+    private class MenuFrame(
+        context: Context,
+        dismiss: () -> Unit,
+        private val onFocusLost: () -> Unit,
+    ) : android.widget.FrameLayout(context) {
+        private val back = android.window.OnBackInvokedCallback { dismiss() }
+        private var hadFocus = false
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                back,
+            )
+        }
+
+        override fun onDetachedFromWindow() {
+            findOnBackInvokedDispatcher()?.unregisterOnBackInvokedCallback(back)
+            super.onDetachedFromWindow()
+        }
+
+        override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+            super.onWindowFocusChanged(hasWindowFocus)
+            if (!hasWindowFocus && hadFocus) post {
+                if (isAttachedToWindow && !hasWindowFocus()) onFocusLost()
+            }
+            hadFocus = hasWindowFocus
+        }
+
+        fun forgetFocus() {
+            hadFocus = false
+        }
+
+        // Keep touches in the menu window during both expansion and contraction.
+        @SuppressLint("ClickableViewAccessibility") // The Compose menu supplies the clickable controls.
+        override fun onTouchEvent(event: MotionEvent): Boolean = true
+    }
+
+    private companion object {
+        const val INPUT_FLAGS = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_SPLIT_TOUCH
+        const val ART_FLAGS = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+    }
+}
+
+internal data class OverlayGeometry(val bounds: Rect, val safe: Rect, val density: Float) {
+    val widthDp: Float get() = safe.width() / density
+    val heightDp: Float get() = safe.height() / density
+
+    fun centeredRect(centerXDp: Float, centerYDp: Float, sizeDp: Int): Rect {
+        val size = (sizeDp * density).roundToInt().coerceAtLeast(1)
+        val left = safe.left - bounds.left + (centerXDp * density).roundToInt() - size / 2
+        val top = safe.top - bounds.top + (centerYDp * density).roundToInt() - size / 2
+        return Rect(left, top, left + size, top + size)
+    }
+}

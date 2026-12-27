@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">小白点</string>
+    <string name="accessibility_description">在屏幕侧边显示小白点，用于系统导航与打开绑定的应用。小白点不会读取屏幕内容。</string>
+    <string name="action_unavailable">系统未执行此操作</string>
+    <string name="quick_settings_unavailable">系统未能打开快捷设置</string>
+    <string name="app_unavailable">无法打开已绑定的应用</string>
+    <string name="overlay_unavailable">无法显示小白点。请检查无障碍授权。</string>
+    <string name="preferences_unavailable">无法保存小白点设置</string>
+    <string name="tile_enabled">已显示</string>
+    <string name="tile_disabled">已隐藏</string>
+    <string name="tile_needs_accessibility">需要无障碍授权</string>
+    <string name="tile_request_failed">无法自动添加。请在控制中心编辑快捷开关，添加小白点。</string>
+    <string name="settings_unavailable">此设备未提供无障碍设置入口</string>
+</resources>
