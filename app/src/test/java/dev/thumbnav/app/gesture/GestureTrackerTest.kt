@@ -188,6 +188,19 @@ class GestureTrackerTest {
     }
 
     @Test
+    fun freshTapAfterLostWindowCaptureOpensMenuWithoutReplayingOldTouch() {
+        tracker.down(0, allDirections, true)
+        tracker.move(80, 0f, -45f)
+        tracker.cancel()
+        assertNull(tracker.tick(430).event)
+        assertNull(tracker.up(510, 0f, -45f).event)
+
+        tracker.down(520, allDirections, true)
+        assertEquals(GestureEvent.OpenMenu, tracker.up(575, 0f, 0f).event)
+        assertNull(tracker.up(580, 0f, 0f).event)
+    }
+
+    @Test
     fun duplicateDownAndOutdatedSamplesDoNotChangeActiveTouch() {
         tracker.down(10, allDirections, true)
         val started = tracker.move(100, 0f, -35f)

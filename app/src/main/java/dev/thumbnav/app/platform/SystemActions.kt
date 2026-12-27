@@ -11,11 +11,8 @@ import android.graphics.drawable.Icon
 import android.os.VibrationEffect
 import android.os.VibratorManager
 import android.provider.Settings
-import android.accessibilityservice.AccessibilityServiceInfo
-import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import dev.thumbnav.app.R
-import dev.thumbnav.app.ThumbNavAccessibilityService
 import dev.thumbnav.app.ThumbNavTileService
 import dev.thumbnav.app.model.ActionKind
 import dev.thumbnav.app.model.AppChoice
@@ -24,14 +21,6 @@ import java.text.Collator
 
 internal fun Context.message(resource: Int) {
     Toast.makeText(applicationContext, resource, Toast.LENGTH_SHORT).show()
-}
-
-internal fun AccessibilityManager.isThumbNavEnabled(context: Context): Boolean {
-    val component = ComponentName(context, ThumbNavAccessibilityService::class.java)
-    return getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any { info ->
-        val service = info.resolveInfo.serviceInfo
-        ComponentName(service.packageName, service.name) == component
-    }
 }
 
 internal fun Context.launchableApps(): List<AppChoice> {

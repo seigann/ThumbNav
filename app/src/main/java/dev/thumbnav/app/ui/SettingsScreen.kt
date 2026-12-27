@@ -53,6 +53,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import dev.thumbnav.app.model.AccessibilityAvailability
+import dev.thumbnav.app.model.AccessibilityStatus
 import dev.thumbnav.app.model.ActionKind
 import dev.thumbnav.app.model.AppChoice
 import dev.thumbnav.app.model.Binding
@@ -79,21 +81,6 @@ private val gestureSlots = listOf(
 )
 private val menuSlots = listOf(Slot.MENU_TOP, Slot.MENU_LEFT, Slot.MENU_RIGHT, Slot.MENU_BOTTOM)
 
-@Composable
-fun SettingsScreen(
-    prefs: Prefs,
-    serviceEnabled: Boolean,
-    landscape: Boolean,
-    apps: List<AppChoice>,
-    onChange: (Prefs) -> Unit,
-    onOpenAccessibility: () -> Unit,
-    onAddTile: () -> Unit,
-) {
-    SettingsContent(
-        prefs, serviceEnabled, landscape, apps, onChange, onOpenAccessibility, onAddTile, null,
-    )
-}
-
 /**
  * The optional host preview is only requested for the edited orientation when it
  * matches the current display. Null ends the preview. The host supplies the real
@@ -102,30 +89,13 @@ fun SettingsScreen(
 @Composable
 fun SettingsScreen(
     prefs: Prefs,
-    serviceEnabled: Boolean,
+    serviceStatus: AccessibilityStatus,
     landscape: Boolean,
     apps: List<AppChoice>,
     onChange: (Prefs) -> Unit,
     onOpenAccessibility: () -> Unit,
     onAddTile: () -> Unit,
-    onBoundsPreview: (Placement?) -> Unit,
-) {
-    SettingsContent(
-        prefs, serviceEnabled, landscape, apps, onChange, onOpenAccessibility, onAddTile,
-        onBoundsPreview,
-    )
-}
-
-@Composable
-private fun SettingsContent(
-    prefs: Prefs,
-    serviceEnabled: Boolean,
-    landscape: Boolean,
-    apps: List<AppChoice>,
-    onChange: (Prefs) -> Unit,
-    onOpenAccessibility: () -> Unit,
-    onAddTile: () -> Unit,
-    onBoundsPreview: ((Placement?) -> Unit)?,
+    onBoundsPreview: ((Placement?) -> Unit)? = null,
 ) {
     val appsByPackage = remember(apps) { apps.associate { it.packageName to it.label } }
     var editingLandscape by rememberSaveable(landscape) { mutableStateOf(landscape) }
@@ -133,7 +103,7 @@ private fun SettingsContent(
     val editingSlot = slotName?.let(Slot::valueOf)
     val placement = if (editingLandscape) prefs.landscape else prefs.portrait
     val canPreviewOnDisplay = onBoundsPreview != null && editingLandscape == landscape &&
-        serviceEnabled && prefs.enabled
+        serviceStatus.canPreviewBounds(prefs.enabled)
     val previewCallback by rememberUpdatedState(onBoundsPreview)
     var previewRevision by remember(landscape, editingLandscape, canPreviewOnDisplay) {
         mutableStateOf(0)
@@ -254,15 +224,26 @@ private fun SettingsContent(
             ) {
                 Text("小白点", style = MaterialTheme.typography.headlineMedium)
                 SettingsSection("悬浮球") {
-                    if (!serviceEnabled) {
-                        Caption("请在系统无障碍设置中找到「小白点」，开启服务后即可使用。")
+                    Caption(
+                        when (serviceStatus.availability) {
+                            AccessibilityAvailability.NOT_ENABLED -> "小白点无障碍服务未开启。"
+                            AccessibilityAvailability.WAITING_FOR_CONNECTION -> "系统已开启小白点，服务尚未连接。"
+                            AccessibilityAvailability.CONNECTED -> "小白点无障碍服务已连接。"
+                            AccessibilityAvailability.UNKNOWN ->
+                                if (serviceStatus.connected) "服务已连接，暂时无法确认系统开关状态。"
+                                else "暂时无法确认系统是否已开启小白点。"
+                        },
+                    )
+                    if (serviceStatus.availability != AccessibilityAvailability.CONNECTED) {
                         Button(onClick = onOpenAccessibility) { Text("打开无障碍设置") }
-                    } else {
-                        Caption("无障碍服务已开启")
                     }
                     SettingsSwitch(
                         "显示小白点",
-                        if (serviceEnabled) null else "开启无障碍服务后生效。",
+                        when {
+                            !prefs.enabled -> "已在应用内隐藏小白点。"
+                            !serviceStatus.connected -> "此开关已开启，悬浮球需要服务连接。"
+                            else -> null
+                        },
                         prefs.enabled,
                     ) { onChange(prefs.copy(enabled = it)) }
                     HorizontalDivider()

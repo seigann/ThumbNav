@@ -4,37 +4,38 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import android.view.accessibility.AccessibilityManager
+import dev.thumbnav.app.model.AccessibilityStatus
+import dev.thumbnav.app.model.SystemServiceSetting
+import dev.thumbnav.app.platform.AccessibilityConnection
+import dev.thumbnav.app.platform.AccessibilityStatusMonitor
 import dev.thumbnav.app.platform.PrefsStore
-import dev.thumbnav.app.platform.isThumbNavEnabled
 import dev.thumbnav.app.platform.message
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class ThumbNavTileService : TileService() {
     private val prefsStore by lazy { PrefsStore(this) }
-    private val accessibility by lazy { getSystemService(AccessibilityManager::class.java) }
-    private val authorizationListener = AccessibilityManager.AccessibilityServicesStateChangeListener {
-        renderTile()
-    }
-
-    private var latestEnabled: Boolean? = null
+    private val accessibility by lazy { AccessibilityStatusMonitor(this) }
     private var listening: Job? = null
 
     override fun onStartListening() {
         super.onStartListening()
         if (listening != null) return
-        accessibility.addAccessibilityServicesStateChangeListener(mainExecutor, authorizationListener)
-        renderTile()
+        accessibility.start()
+        qsTile?.apply {
+            state = Tile.STATE_UNAVAILABLE
+            subtitle = null
+            updateTile()
+        }
         listening = scope.launch {
-            prefsStore.prefs.collect { prefs ->
-                latestEnabled = prefs.enabled
-                renderTile()
-            }
+            accessibility.status.combine(prefsStore.prefs) { status, prefs ->
+                status to prefs.enabled
+            }.collect { (status, displayRequested) -> renderTile(status, displayRequested) }
         }
     }
 
@@ -50,7 +51,7 @@ class ThumbNavTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        if (!accessibility.isThumbNavEnabled(this)) {
+        if (AccessibilityConnection.current.value == null) {
             val settings = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivityAndCollapse(
                 PendingIntent.getActivity(this, 0, settings, PendingIntent.FLAG_IMMUTABLE),
@@ -67,28 +68,21 @@ class ThumbNavTileService : TileService() {
     }
 
     private fun stopObserving() {
-        accessibility.removeAccessibilityServicesStateChangeListener(authorizationListener)
+        accessibility.stop()
         listening?.cancel()
         listening = null
-        latestEnabled = null
     }
 
-    private fun renderTile() {
+    private fun renderTile(status: AccessibilityStatus, displayRequested: Boolean) {
         val tile = qsTile ?: return
-        val authorized = accessibility.isThumbNavEnabled(this)
-        val enabled = latestEnabled
-        tile.state = when {
-            !authorized -> Tile.STATE_INACTIVE
-            enabled == null -> Tile.STATE_UNAVAILABLE
-            enabled -> Tile.STATE_ACTIVE
-            else -> Tile.STATE_INACTIVE
+        tile.state = if (status.connected && displayRequested) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        val subtitle = when {
+            status.connected -> if (displayRequested) R.string.tile_enabled else R.string.tile_disabled
+            status.systemSetting == SystemServiceSetting.NOT_ENABLED -> R.string.tile_needs_accessibility
+            status.systemSetting == SystemServiceSetting.ENABLED -> R.string.tile_waiting_connection
+            else -> R.string.tile_accessibility_unknown
         }
-        tile.subtitle = when {
-            !authorized -> getString(R.string.tile_needs_accessibility)
-            enabled == true -> getString(R.string.tile_enabled)
-            enabled == false -> getString(R.string.tile_disabled)
-            else -> null
-        }
+        tile.subtitle = getString(subtitle)
         tile.updateTile()
     }
 
