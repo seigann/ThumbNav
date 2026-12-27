@@ -1,5 +1,8 @@
 package dev.thumbnav.app.platform
 
+import dev.thumbnav.app.gesture.Direction
+import dev.thumbnav.app.gesture.DockingBounds
+import dev.thumbnav.app.gesture.DockingLayout
 import dev.thumbnav.app.gesture.DpOffset
 import dev.thumbnav.app.gesture.GestureEvent
 import dev.thumbnav.app.gesture.GestureTracker
@@ -14,35 +17,50 @@ import org.junit.Test
 class BallWindowLayoutTest {
     @Test
     fun sameSideDropRecentersTouchEvenWithoutAnAnimation() {
-        val anchor = DpOffset(621f, 787.5f)
+        val layout = docking()
+        val anchor = layout.restore(0.9f, 0.75f)
         val tracker = GestureTracker()
         tracker.down(0, emptySet(), false)
         tracker.tick(500)
         val move = tracker.move(580, 0f, -136f)
-        val endpoint = DpOffset(anchor.x, anchor.y + move.state.offsetDp.y)
+        val endpoint = layout.drag(anchor, move.state.offsetDp)
         val dragging = frames(endpoint, anchor)
         assertEquals(374, dragging.touch.centerY2() / 2 - dragging.artwork.centerY2() / 2)
 
         val event = tracker.up(600, 0f, -136f).event as GestureEvent.Place
-        val released = frames(DpOffset(anchor.x + event.offsetDp.x, anchor.y + event.offsetDp.y))
+        val released = frames(layout.settle(layout.drag(anchor, event.offsetDp)).centerDp)
         assertAligned(released)
         assertEquals(dragging.artwork, released.artwork)
         assertEquals(dragging.touch.width, released.touch.width)
     }
 
     @Test
-    fun inwardAndCrossSidePlacementUseTheSameFrameAlignmentOnRelease() {
-        val home = DpOffset(621f, 787.5f)
+    fun crossSideDropAndVirtualStashKeepBothWindowsAligned() {
+        val layout = docking()
+        val home = layout.restore(0.9f, 0.75f)
+        val target = layout.settle(layout.drag(home, DpOffset(-390f, -260f))).centerDp
+        assertAligned(frames(target))
+        val stash = layout.stash(target, false, DockingLayout.StashEdge.VIRTUAL, 46f)
+        assertEquals(target, stash.operationCenterDp)
+        assertEquals(layout.bounds.left, stash.idleCenterDp.x, 0f)
+        val travel = BallTravel(target, stash.idleCenterDp)
+        for (fraction in listOf(0f, 0.3f, 0.65f, 1f)) assertAligned(frames(travel.at(fraction)))
+        assertAligned(frames(stash.operationCenterDp))
+    }
+
+    @Test
+    fun cancelledDragReturnsInputToTheOperationCenter() {
+        val layout = docking()
+        val home = layout.restore(0.9f, 0.75f)
         val tracker = GestureTracker()
         tracker.down(0, emptySet(), false)
         tracker.tick(500)
         val move = tracker.move(550, -390f, -260f)
-        val endpoint = DpOffset(home.x + move.state.offsetDp.x, home.y + move.state.offsetDp.y)
+        val endpoint = layout.drag(home, move.state.offsetDp)
         assertFalse(frames(endpoint, home).touch.centerY2() == frames(endpoint, home).artwork.centerY2())
         assertNull(tracker.cancel().event)
         assertNull(tracker.up(570, -390f, -260f).event)
         assertAligned(frames(home))
-        assertAligned(frames(endpoint))
     }
 
     @Test
@@ -50,10 +68,16 @@ class BallWindowLayoutTest {
         val density = 2.75f
         val screenWidth = 1900
         val inset = 38
-        val home = DpOffset(350f, 480f)
         for (touchDp in listOf(52, 60, 80)) {
-            for (physicalCenter in listOf(20, screenWidth - 20)) {
-                val edge = DpOffset((physicalCenter - inset) / density, home.y)
+            val widthDp = (screenWidth - 2 * inset) / density
+            val layout = DockingLayout(
+                widthDp, 1050f, touchDp.toFloat(), 0.1f, 0.1f, 0.06f, 0.06f,
+                screenBoundsDp = DockingBounds(-inset / density, (screenWidth - inset) / density, 0f, 1050f),
+            )
+            for ((fractionX, physicalCenter) in listOf(0.3f to 20, 0.7f to screenWidth - 20)) {
+                val home = layout.restore(fractionX, 0.45f)
+                val stash = layout.stash(home, false, DockingLayout.StashEdge.PHYSICAL, 40f)
+                val edge = stash.idleCenterDp
                 val slide = BallTravel(home, edge)
                 for (fraction in listOf(0f, 0.3f, 0.65f, 0.95f, 1f)) {
                     val frames = ballWindowFrames(
@@ -75,6 +99,21 @@ class BallWindowLayoutTest {
                 assertAligned(restored)
             }
         }
+    }
+
+    @Test
+    fun restoringStashedArtworkKeepsTheOriginalScreenPointerForTheFirstSwipe() {
+        val layout = docking()
+        val home = layout.restore(0.65f, 0.55f)
+        val stash = layout.stash(home, false, DockingLayout.StashEdge.PHYSICAL, 46f)
+        val rawDown = frames(stash.idleCenterDp).touch.right - 6f
+        val tracker = GestureTracker()
+        tracker.down(0, setOf(Direction.LEFT, Direction.RIGHT), true)
+        val relocated = frames(stash.operationCenterDp)
+        assertAligned(relocated)
+        assertTrue(relocated.touch.right < rawDown)
+        val rawUp = rawDown - 100f
+        assertEquals(GestureEvent.Swipe(Direction.LEFT), tracker.up(120, (rawUp - rawDown) / 2.75f, 0f).event)
     }
 
     @Test
@@ -106,6 +145,8 @@ class BallWindowLayoutTest {
 
     private fun frames(center: DpOffset, anchor: DpOffset? = null) =
         ballWindowFrames(center, anchor, 2.75f, 0, 0, 60, 1900)
+
+    private fun docking() = DockingLayout(690f, 1050f, 60f, 0.1f, 0.1f, 0.06f, 0.06f)
 
     private fun assertAligned(frames: BallWindowFrames) {
         assertEquals(frames.artwork.left * 2 + frames.artwork.width, frames.touch.left * 2 + frames.touch.width)

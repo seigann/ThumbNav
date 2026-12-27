@@ -12,6 +12,9 @@ import android.os.VibrationEffect
 import android.os.VibratorManager
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
 import dev.thumbnav.app.R
 import dev.thumbnav.app.ThumbNavTileService
 import dev.thumbnav.app.model.ActionKind
@@ -32,6 +35,21 @@ internal fun Context.launchableApps(): List<AppChoice> {
         .distinctBy(AppChoice::packageName)
         .sortedWith(compareBy(Collator.getInstance(), AppChoice::label))
         .toList()
+}
+
+internal fun Context.launchableIcons(packages: Set<String>): Map<String, ImageBitmap> {
+    val size = (48 * resources.displayMetrics.density + 0.5f).toInt().coerceAtLeast(1)
+    return buildMap {
+        for (packageName in packages) {
+            val launcher = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setPackage(packageName)
+            val activity = packageManager.queryIntentActivities(launcher, PackageManager.ResolveInfoFlags.of(0L))
+                .firstOrNull { it.activityInfo.exported } ?: continue
+            val icon = activity.loadIcon(packageManager)
+            put(packageName, icon.toBitmap(size, size).asImageBitmap())
+        }
+    }
 }
 
 internal class SystemActions(private val service: AccessibilityService) {

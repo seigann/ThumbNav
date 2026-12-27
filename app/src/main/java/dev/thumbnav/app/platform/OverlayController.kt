@@ -23,15 +23,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect as ComposeRect
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import dev.thumbnav.app.R
 import dev.thumbnav.app.gesture.Direction
+import dev.thumbnav.app.gesture.DockingBounds
 import dev.thumbnav.app.gesture.DockingLayout
 import dev.thumbnav.app.gesture.DpOffset
 import dev.thumbnav.app.gesture.GestureEvent
@@ -101,6 +104,7 @@ internal class OverlayController(
     private var phase by mutableStateOf(GesturePhase.IDLE)
     private var direction by mutableStateOf<Slot?>(null)
     private var pull by mutableStateOf(DpOffset.Zero)
+    private var feedbackResetKey by mutableIntStateOf(0)
     private var idle by mutableStateOf(false)
     private var deadlineMs: Long? = null
     private var stashAnimator: ValueAnimator? = null
@@ -110,6 +114,9 @@ internal class OverlayController(
     private var menuApps by mutableStateOf(emptyList<AppChoice>())
     private var menuQuery: Job? = null
     private var menuAction: Binding? = null
+    private var appIcons by mutableStateOf(emptyMap<String, ImageBitmap>())
+    private var iconPackages = emptySet<String>()
+    private var iconQuery: Job? = null
     private var previewBounds by mutableStateOf(ComposeRect.Zero)
 
     private fun placementFor(landscape: Boolean) = if (landscape) prefs.landscape else prefs.portrait
@@ -123,8 +130,7 @@ internal class OverlayController(
     private val dim = Runnable {
         if (requireInteraction() && !menuVisible && pointerId == MotionEvent.INVALID_POINTER_ID) {
             idle = true
-            val placement = placementFor(landscape)
-            if (!placement.pinned) stash(placement.stashEdge)
+            refreshIdlePosition()
         }
     }
     private val menuFallback = Runnable { completeMenu() }
@@ -186,6 +192,7 @@ internal class OverlayController(
                 loaded = true
                 synchronize()
                 if (bindingsChanged) cancelCapture()
+                updateBindingIcons()
                 if (ballSizeChanged && idle && mode == OverlayMode.INTERACTIVE) refreshIdlePosition()
             }
         }
@@ -318,6 +325,9 @@ internal class OverlayController(
                     FloatingBall(
                         prefs, direction, phase == GesturePhase.DRAGGING, idle, pull.x, pull.y,
                         passive = mode == OverlayMode.ARTWORK_ONLY,
+                        feedbackResetKey = feedbackResetKey,
+                        menuExpanded = menuExpanded,
+                        appIcons = appIcons,
                     )
                 }
             }
@@ -368,14 +378,15 @@ internal class OverlayController(
     private fun layout(viewport: OverlayGeometry, placement: Placement): DockingLayout {
         val bounds = viewport.bounds
         val safe = viewport.safe
-        // Saved distances use the full display. Convert them to the inset-safe viewport.
         return DockingLayout(
             viewport.widthDp, viewport.heightDp, prefs.touchDp.toFloat(),
-            (placement.left * bounds.width() - (safe.left - bounds.left)) / safe.width(),
-            (placement.right * bounds.width() - (bounds.right - safe.right)) / safe.width(),
-            (placement.top * bounds.height() - (safe.top - bounds.top)) / safe.height(),
-            (placement.bottom * bounds.height() - (bounds.bottom - safe.bottom)) / safe.height(),
-            false,
+            placement.left, placement.right, placement.top, placement.bottom,
+            screenBoundsDp = DockingBounds(
+                left = (bounds.left - safe.left) / viewport.density,
+                right = (bounds.right - safe.left) / viewport.density,
+                top = (bounds.top - safe.top) / viewport.density,
+                bottom = (bounds.bottom - safe.top) / viewport.density,
+            ),
         )
     }
 
@@ -393,6 +404,18 @@ internal class OverlayController(
                 }
                 diagnostics.event("touch-down")
                 if (pointerId != MotionEvent.INVALID_POINTER_ID) cancelCapture()
+                feedbackResetKey++
+                touchBindings = prefs.bindings
+                val update = tracker.down(
+                    event.eventTime,
+                    Direction.entries.filterTo(mutableSetOf()) { isBound(it.slot) },
+                    doubleTapEnabled = isBound(Slot.DOUBLE_TAP),
+                )
+                if (update.state.phase == GesturePhase.IDLE) {
+                    // A late second down can dispatch the pending menu without taking a pointer.
+                    accept(update)
+                    return true
+                }
                 stopStashAnimation()
                 downCenter = restingCenter
                 pointerId = event.getPointerId(0)
@@ -400,16 +423,9 @@ internal class OverlayController(
                 downY = event.rawY
                 placeVisual(restingCenter)
                 rawOffset = DpOffset.Zero
-                touchBindings = prefs.bindings
                 handler.removeCallbacks(dim)
                 idle = false
-                accept(
-                    tracker.down(
-                        event.eventTime,
-                        Direction.entries.filterTo(mutableSetOf()) { isBound(it.slot) },
-                        isBound(Slot.DOUBLE_TAP),
-                    ),
-                )
+                accept(update)
             }
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
                 val index = event.findPointerIndex(pointerId)
@@ -458,9 +474,6 @@ internal class OverlayController(
     private fun track(time: Long, offset: DpOffset) {
         rawOffset = offset
         accept(tracker.move(time, offset.x, offset.y))
-        // An older move can reset a hold before a late main-thread timer runs.
-        val deadline = deadlineMs
-        if (deadline != null && time >= deadline) accept(tracker.tick(time))
     }
 
     private fun accept(update: GestureUpdate) {
@@ -469,7 +482,7 @@ internal class OverlayController(
         val previousDirection = direction
         phase = next.phase
         direction = next.direction?.slot
-        pull = if (next.phase == GesturePhase.SWIPING && next.direction != null) rawOffset else DpOffset.Zero
+        pull = if (next.phase == GesturePhase.SWIPING) rawOffset else DpOffset.Zero
         if (next.phase == GesturePhase.DRAGGING) {
             if (!requireInteraction()) return
             if (previousPhase != GesturePhase.DRAGGING) haptic(HapticPulse.UNLOCK)
@@ -537,16 +550,7 @@ internal class OverlayController(
         }
     }
 
-    private fun stash(edge: StashEdge) {
-        val layout = docking ?: return
-        val viewport = geometry ?: return
-        val target = layout.stash(
-            restingCenter,
-            edge,
-            (viewport.bounds.left - viewport.safe.left) / viewport.density,
-            (viewport.bounds.right - viewport.safe.left) / viewport.density,
-            prefs.ballDp.toFloat(),
-        )
+    private fun animateStash(target: DpOffset) {
         stopStashAnimation()
         if (visualCenter == target) return
         val slide = BallTravel(visualCenter, target)
@@ -564,11 +568,16 @@ internal class OverlayController(
 
     private fun refreshIdlePosition() {
         val placement = placementFor(landscape)
+        val edge = when (placement.stashEdge) {
+            StashEdge.PHYSICAL -> DockingLayout.StashEdge.PHYSICAL
+            StashEdge.VIRTUAL -> DockingLayout.StashEdge.VIRTUAL
+        }
+        val position = docking?.stash(restingCenter, placement.pinned, edge, prefs.ballDp.toFloat()) ?: return
         if (placement.pinned) {
             stopStashAnimation()
-            placeVisual(restingCenter)
+            placeVisual(position.idleCenterDp)
         } else {
-            stash(placement.stashEdge)
+            animateStash(position.idleCenterDp)
         }
     }
 
@@ -607,6 +616,7 @@ internal class OverlayController(
         val wasDragging = phase == GesturePhase.DRAGGING
         val hadGesture = pointerId != MotionEvent.INVALID_POINTER_ID || deadlineMs != null
         pointerId = MotionEvent.INVALID_POINTER_ID
+        feedbackResetKey++
         accept(tracker.cancel())
         if (wasDragging) placeVisual(restingCenter)
         if (hadGesture) touchActivityEnded()
@@ -661,7 +671,7 @@ internal class OverlayController(
                         ),
                     ) {
                         QuickMenu(
-                            prefs, visualCenter.x * viewport.density, visualCenter.y * viewport.density,
+                            prefs, restingCenter.x * viewport.density, restingCenter.y * viewport.density,
                             menuExpanded,
                             { slot -> if (menuSession === session) beginMenuClose(prefs.bindings[slot]) },
                             { if (menuSession === session) beginMenuClose() },
@@ -671,6 +681,7 @@ internal class OverlayController(
                             onTogglePinned = {
                                 if (menuSession === session && menuExpanded && requireInteraction()) togglePinned()
                             },
+                            appIcons = appIcons,
                         )
                     }
                 }
@@ -683,6 +694,23 @@ internal class OverlayController(
             diagnostics.event("menu-window-invalid-display")
             completeMenu(runAction = false)
             service.message(R.string.overlay_unavailable)
+        }
+    }
+
+    private fun updateBindingIcons() {
+        val packages = prefs.bindings.values.asSequence()
+            .filter { it.kind == ActionKind.APP }
+            .map { it.packageName }
+            .toSet()
+        if (packages == iconPackages) return
+        iconPackages = packages
+        iconQuery?.cancel()
+        appIcons = appIcons.filterKeys { it in packages }
+        val missing = packages - appIcons.keys
+        if (missing.isEmpty()) return
+        iconQuery = scope.launch {
+            val icons = withContext(Dispatchers.IO) { service.launchableIcons(missing) }
+            appIcons = appIcons + icons
         }
     }
 

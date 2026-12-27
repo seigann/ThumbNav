@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -115,7 +116,7 @@ fun SettingsScreen(
         serviceStatus.canPreviewBounds(prefs.enabled)
     val previewCallback by rememberUpdatedState(onBoundsPreview)
     var previewRevision by remember(landscape, editingLandscape, canPreviewOnDisplay) {
-        mutableStateOf(0)
+        mutableIntStateOf(0)
     }
     var previewing by remember(landscape, editingLandscape, canPreviewOnDisplay) {
         mutableStateOf(false)
