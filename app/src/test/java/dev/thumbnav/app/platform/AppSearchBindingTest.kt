@@ -17,7 +17,7 @@ class AppSearchBindingTest {
     fun defaultSearchAppliesOnlyOnTargetAndOnlyToAnUnsetDownBinding() {
         assertEquals(ActionKind.QUICK_SETTINGS, decodePrefs(preferencesOf()).bindings[Slot.SWIPE_DOWN]?.kind)
         val target = decodePrefs(preferencesOf(), searchByDefault = true)
-        assertEquals(ActionKind.SEARCH_APPS, target.bindings[Slot.SWIPE_DOWN]?.kind)
+        assertEquals(ActionKind.LOCAL_APP_SEARCH, target.bindings[Slot.SWIPE_DOWN]?.kind)
         assertEquals(ActionKind.QUICK_SETTINGS, target.bindings[Slot.MENU_BOTTOM]?.kind)
 
         for (kind in listOf(ActionKind.NONE, ActionKind.RECENTS, ActionKind.QUICK_SETTINGS)) {
@@ -40,6 +40,16 @@ class AppSearchBindingTest {
 
         values.remove(androidx.datastore.preferences.core.booleanPreferencesKey("trial_search_down"))
         assertEquals(original, decodePrefs(values).bindings[Slot.SWIPE_DOWN])
+    }
+
+    @Test
+    fun selectingLocalOrSystemSearchPreservesAnExistingLegacyDownBinding() {
+        val values = preferencesOf(downKind to ActionKind.BACK.name).toMutablePreferences()
+        values.writeBinding(Slot.SWIPE_DOWN, Binding(ActionKind.LOCAL_APP_SEARCH))
+        assertEquals(ActionKind.LOCAL_APP_SEARCH, decodePrefs(values).bindings[Slot.SWIPE_DOWN]?.kind)
+        values.writeBinding(Slot.SWIPE_DOWN, Binding(ActionKind.SEARCH_APPS))
+        assertEquals(ActionKind.SEARCH_APPS, decodePrefs(values).bindings[Slot.SWIPE_DOWN]?.kind)
+        assertEquals(ActionKind.BACK.name, values[downKind])
     }
 
     @Test

@@ -19,6 +19,8 @@ import dev.thumbnav.app.platform.launchableApps
 import dev.thumbnav.app.platform.message
 import dev.thumbnav.app.platform.openAccessibilitySettings
 import dev.thumbnav.app.platform.requestThumbNavTile
+import dev.thumbnav.app.search.hasUsageAccess
+import dev.thumbnav.app.search.openUsageAccess
 import dev.thumbnav.app.ui.SettingsScreen
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +36,7 @@ class MainActivity : ComponentActivity() {
     private val accessibility by lazy { AccessibilityStatusMonitor(this) }
     private val apps = MutableStateFlow(emptyList<AppChoice>())
     private var appsQuery: Job? = null
+    private val usageAllowed = MutableStateFlow(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +57,8 @@ class MainActivity : ComponentActivity() {
                         { openAccessibilitySettings() },
                         { requestThumbNavTile() },
                         { placement -> BoundsPreviewRequest.placement.value = placement },
+                        usageAllowed = usageAllowed.collectAsStateWithLifecycle().value,
+                        onUsageAccess = { if (!openUsageAccess()) message(R.string.settings_unavailable) },
                     )
                 }
             }
@@ -68,6 +73,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         accessibility.refresh()
+        usageAllowed.value = hasUsageAccess()
         val context = applicationContext
         appsQuery?.cancel()
         appsQuery = lifecycleScope.launch {

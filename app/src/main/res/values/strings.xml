@@ -2,6 +2,7 @@
     <string name="app_name">小白点</string>
     <string name="accessibility_description">在屏幕侧边显示小白点，用于系统导航与打开绑定的应用。小白点不会读取屏幕内容。</string>
     <string name="action_unavailable">系统未执行此操作</string>
+    <string name="local_search_unavailable">无法打开本地应用搜索</string>
     <string name="app_search_unavailable">当前桌面无法通过小白点打开应用搜索</string>
     <string name="quick_settings_unavailable">系统未能打开快捷设置</string>
     <string name="app_unavailable">无法打开已绑定的应用</string>

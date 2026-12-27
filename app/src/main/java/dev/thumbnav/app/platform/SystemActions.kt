@@ -20,6 +20,7 @@ import dev.thumbnav.app.ThumbNavTileService
 import dev.thumbnav.app.model.ActionKind
 import dev.thumbnav.app.model.AppChoice
 import dev.thumbnav.app.model.Binding
+import dev.thumbnav.app.search.SearchPanelSession
 import java.text.Collator
 
 internal fun Context.message(resource: Int) {
@@ -60,7 +61,11 @@ internal class SystemActions(
         val global = when (binding.kind) {
             ActionKind.NONE -> return
             ActionKind.APP -> {
-                if (!openApp(binding.packageName)) service.message(R.string.app_unavailable)
+                if (!service.openLaunchableApp(binding.packageName)) service.message(R.string.app_unavailable)
+                return
+            }
+            ActionKind.LOCAL_APP_SEARCH -> {
+                if (!SearchPanelSession.open(service)) service.message(R.string.local_search_unavailable)
                 return
             }
             ActionKind.SEARCH_APPS -> {
@@ -94,19 +99,20 @@ internal class SystemActions(
         if (!performed) service.message(R.string.app_search_unavailable)
     }
 
-    private fun openApp(packageName: String): Boolean {
-        if (packageName.isBlank()) return false
-        val launcher = Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER)
-            .setPackage(packageName)
-        val target = service.packageManager.queryIntentActivities(
-            launcher,
-            PackageManager.ResolveInfoFlags.of(0L),
-        ).firstOrNull { it.activityInfo.exported }?.activityInfo ?: return false
-        launcher.component = ComponentName(target.packageName, target.name)
-        launcher.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        return service.startSafely(launcher)
-    }
+}
+
+internal fun Context.openLaunchableApp(packageName: String): Boolean {
+    if (packageName.isBlank()) return false
+    val launcher = Intent(Intent.ACTION_MAIN)
+        .addCategory(Intent.CATEGORY_LAUNCHER)
+        .setPackage(packageName)
+    val target = packageManager.queryIntentActivities(
+        launcher,
+        PackageManager.ResolveInfoFlags.of(0L),
+    ).firstOrNull { it.activityInfo.exported }?.activityInfo ?: return false
+    launcher.component = ComponentName(target.packageName, target.name)
+    launcher.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+    return startSafely(launcher)
 }
 
 internal fun Context.openAccessibilitySettings() {
@@ -153,7 +159,7 @@ internal fun Context.pulse(haptic: HapticPulse) {
     }
 }
 
-private fun Context.startSafely(intent: Intent): Boolean = try {
+internal fun Context.startSafely(intent: Intent): Boolean = try {
     startActivity(intent)
     true
 } catch (_: ActivityNotFoundException) {

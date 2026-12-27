@@ -105,12 +105,17 @@ internal class PrefsStore(context: Context) {
 
 internal fun MutablePreferences.writeBinding(slot: Slot, binding: Binding) {
     // Keep the original down binding readable by 0.2 when the trial search is selected.
-    if (binding.kind == ActionKind.SEARCH_APPS) {
+    if (binding.kind == ActionKind.SEARCH_APPS || binding.kind == ActionKind.LOCAL_APP_SEARCH) {
         require(slot == Slot.SWIPE_DOWN)
-        this[Keys.searchDownOverride] = true
+        val local = binding.kind == ActionKind.LOCAL_APP_SEARCH
+        this[if (local) Keys.localSearchDownOverride else Keys.searchDownOverride] = true
+        remove(if (local) Keys.searchDownOverride else Keys.localSearchDownOverride)
         return
     }
-    if (slot == Slot.SWIPE_DOWN) remove(Keys.searchDownOverride)
+    if (slot == Slot.SWIPE_DOWN) {
+        remove(Keys.searchDownOverride)
+        remove(Keys.localSearchDownOverride)
+    }
     val stored = binding.normalized()
     this[Keys.kinds.getValue(slot)] = stored.kind.name
     this[Keys.packages.getValue(slot)] = stored.packageName
@@ -128,11 +133,13 @@ internal fun decodePrefs(values: Preferences, searchByDefault: Boolean = false):
         haptics = values[Keys.haptics] ?: defaults.haptics,
         bindings = Slot.entries.associateWith { slot ->
             val kindName = values[Keys.kinds.getValue(slot)]
-            val useTrialSearch = slot == Slot.SWIPE_DOWN &&
-                (values[Keys.searchDownOverride] == true || (searchByDefault && kindName == null))
-            val kind = ActionKind.entries.firstOrNull { it.name == kindName && it != ActionKind.SEARCH_APPS }
+            val kind = ActionKind.entries.firstOrNull {
+                it.name == kindName && it != ActionKind.SEARCH_APPS && it != ActionKind.LOCAL_APP_SEARCH
+            }
             when {
-                useTrialSearch -> Binding(ActionKind.SEARCH_APPS)
+                slot == Slot.SWIPE_DOWN && values[Keys.searchDownOverride] == true -> Binding(ActionKind.SEARCH_APPS)
+                slot == Slot.SWIPE_DOWN && (values[Keys.localSearchDownOverride] == true ||
+                    (searchByDefault && kindName == null)) -> Binding(ActionKind.LOCAL_APP_SEARCH)
                 kind == null -> defaults.bindings.getValue(slot)
                 else -> Binding(kind, values[Keys.packages.getValue(slot)].orEmpty()).normalized()
             }
@@ -143,6 +150,7 @@ internal fun decodePrefs(values: Preferences, searchByDefault: Boolean = false):
 private object Keys {
     val enabled = booleanPreferencesKey("enabled")
     val searchDownOverride = booleanPreferencesKey("trial_search_down")
+    val localSearchDownOverride = booleanPreferencesKey("local_search_down")
     val ballDp = intPreferencesKey("ball_dp")
     val touchDp = intPreferencesKey("touch_dp")
     val idleAlpha = floatPreferencesKey("idle_alpha")

@@ -1,6 +1,6 @@
 package dev.thumbnav.app.model
 
-enum class ActionKind { NONE, BACK, HOME, RECENTS, QUICK_SETTINGS, APP, SEARCH_APPS }
+enum class ActionKind { NONE, BACK, HOME, RECENTS, QUICK_SETTINGS, APP, SEARCH_APPS, LOCAL_APP_SEARCH }
 
 data class Binding(val kind: ActionKind, val packageName: String = "")
 

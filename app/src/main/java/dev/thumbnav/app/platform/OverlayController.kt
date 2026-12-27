@@ -49,6 +49,7 @@ import dev.thumbnav.app.model.Placement
 import dev.thumbnav.app.model.Prefs
 import dev.thumbnav.app.model.Slot
 import dev.thumbnav.app.model.StashEdge
+import dev.thumbnav.app.search.SearchPanelSession
 import dev.thumbnav.app.ui.FloatingBall
 import dev.thumbnav.app.ui.QuickMenu
 import dev.thumbnav.app.ui.VirtualBoundsPreview
@@ -197,9 +198,24 @@ internal class OverlayController(
             }
         }
         scope.launch { BoundsPreviewRequest.placement.collect(::updatePreview) }
+        scope.launch {
+            SearchPanelSession.state.collect { session ->
+                windows.setBallVisible(session == null)
+                if (session != null) {
+                    stopStashAnimation()
+                    handler.removeCallbacks(dim)
+                    windows.hidePreview()
+                } else {
+                    touchActivityEnded()
+                }
+            }
+        }
     }
 
-    fun configurationChanged() = synchronize()
+    fun configurationChanged() {
+        SearchPanelSession.close()
+        synchronize()
+    }
 
     fun interrupt() {
         resetInteraction()
@@ -360,6 +376,7 @@ internal class OverlayController(
     }
 
     private fun canInteract(): Boolean {
+        if (SearchPanelSession.state.value != null) return false
         if (destroyed || !loaded || !prefs.enabled || mode != OverlayMode.INTERACTIVE) return false
         val display = displays.getDisplay(Display.DEFAULT_DISPLAY) ?: return false
         if (display.rotation != rotation || isLandscape() != landscape) return false
@@ -629,7 +646,9 @@ internal class OverlayController(
 
     private fun touchActivityEnded() {
         handler.removeCallbacks(dim)
-        if (!menuVisible && pointerId == MotionEvent.INVALID_POINTER_ID && mode == OverlayMode.INTERACTIVE) {
+        if (!menuVisible && SearchPanelSession.state.value == null &&
+            pointerId == MotionEvent.INVALID_POINTER_ID && mode == OverlayMode.INTERACTIVE
+        ) {
             handler.postDelayed(dim, 2400L)
         }
     }
@@ -777,6 +796,7 @@ internal class OverlayController(
     }
 
     private fun resetInteraction() {
+        SearchPanelSession.close()
         stopStashAnimation()
         cancelCapture()
         completeMenu(runAction = false)

@@ -103,6 +103,8 @@ fun SettingsScreen(
     onOpenAccessibility: () -> Unit,
     onAddTile: () -> Unit,
     onBoundsPreview: ((Placement?) -> Unit)? = null,
+    usageAllowed: Boolean = false,
+    onUsageAccess: () -> Unit = {},
 ) {
     val appsByPackage = remember(apps) { apps.associate { it.packageName to it.label } }
     var editingLandscape by rememberSaveable(landscape) { mutableStateOf(landscape) }
@@ -210,6 +212,13 @@ fun SettingsScreen(
                             "单击松手立即展开菜单。四向滑动在松手时执行。"
                         },
                     )
+                }
+                SettingsSection("本地应用搜索") {
+                    Caption(if (usageAllowed) "使用情况访问已开启，常用和最近使用仅保存在本机。"
+                        else "使用情况访问未开启，仍可搜索、浏览和置顶。")
+                    TextButton(onClick = onUsageAccess) {
+                        Text(if (usageAllowed) "管理使用情况访问" else "开启使用情况访问")
+                    }
                 }
                 SettingsDisclosure("快捷菜单", menuSettingsOpen, { menuSettingsOpen = !menuSettingsOpen }) {
                     for (slot in menuSlots) {
@@ -506,14 +515,18 @@ private fun BindingPicker(
                             ) { onSelect(Binding(ActionKind.APP, app.packageName)) }
                         }
                     } else {
-                        val options = ActionKind.entries.filter { it != ActionKind.SEARCH_APPS || slot == Slot.SWIPE_DOWN }
+                        val options = ActionKind.entries.filter {
+                            slot == Slot.SWIPE_DOWN || (it != ActionKind.SEARCH_APPS && it != ActionKind.LOCAL_APP_SEARCH)
+                        }
                         items(options, key = { it.name }) { kind ->
                             PickerRow(
                                 if (kind == ActionKind.NONE) slot.emptyTitle() else kind.title(),
                                 binding.kind == kind,
-                                secondary = if (kind == ActionKind.SEARCH_APPS) {
-                                    "打开系统应用搜索入口。键盘未出现时可点搜索框。支持情况取决于设备桌面。"
-                                } else null,
+                                secondary = when (kind) {
+                                    ActionKind.SEARCH_APPS -> "调用系统入口，效果取决于设备桌面。"
+                                    ActionKind.LOCAL_APP_SEARCH -> "可搜索和浏览设备上的应用，点输入框显示键盘。"
+                                    else -> null
+                                },
                             ) {
                                 if (kind == ActionKind.APP) choosingApp = true
                                 else onSelect(Binding(kind))

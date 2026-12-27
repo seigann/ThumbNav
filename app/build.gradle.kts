@@ -13,7 +13,7 @@ android {
         minSdk = 36
         targetSdk = 36
         versionCode = 8
-        versionName = "0.2-search"
+        versionName = "0.2-search-local"
     }
 
     buildFeatures {

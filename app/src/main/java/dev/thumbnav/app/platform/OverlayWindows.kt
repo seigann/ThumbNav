@@ -113,6 +113,12 @@ internal class OverlayWindows(
         }
     }
 
+    fun setBallVisible(visible: Boolean) {
+        val visibility = if (visible && menu == null) View.VISIBLE else View.INVISIBLE
+        artwork?.visibility = visibility
+        input?.visibility = visibility
+    }
+
     fun hideMenu() {
         val current = menu ?: return
         menu = null
