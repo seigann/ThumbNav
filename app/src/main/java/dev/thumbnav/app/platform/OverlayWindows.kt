@@ -21,7 +21,10 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import kotlin.math.roundToInt
 
-internal class OverlayWindows(private val context: Context) : SavedStateRegistryOwner {
+internal class OverlayWindows(
+    private val context: Context,
+    private val diagnostics: OverlayDiagnostics,
+) : SavedStateRegistryOwner {
     private val manager = context.getSystemService(WindowManager::class.java)
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedState = SavedStateRegistryController.create(this)
@@ -66,9 +69,9 @@ internal class OverlayWindows(private val context: Context) : SavedStateRegistry
             return
         }
         try {
-            artwork = compose(content).also { addComposeWindow(it, artworkRect, ART_FLAGS) }
-            input = InputView(context, onTouch, onCaptureLost).also {
-                manager.addView(it, params(inputRect, INPUT_FLAGS))
+            artwork = compose(content).also { addComposeWindow(it, artworkRect, ART_FLAGS, "Artwork") }
+            input = InputView(context, onTouch, onCaptureLost, diagnostics).also {
+                manager.addView(it, params(inputRect, INPUT_FLAGS, "Touch"))
             }
         } catch (failure: RuntimeException) {
             removeBall()
@@ -93,8 +96,9 @@ internal class OverlayWindows(private val context: Context) : SavedStateRegistry
         val child = compose(content)
         root.addView(child, android.widget.FrameLayout.LayoutParams(-1, -1))
         try {
-            addComposeWindow(root, rect, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN)
+            addComposeWindow(root, rect, WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, "Menu")
             menu = child
+            diagnostics.event("menu-window-added")
             artwork?.visibility = View.INVISIBLE
             input?.visibility = View.INVISIBLE
         } catch (failure: RuntimeException) {
@@ -109,6 +113,7 @@ internal class OverlayWindows(private val context: Context) : SavedStateRegistry
         val root = current.parent as? MenuFrame ?: return
         root.forgetFocus()
         manager.removeViewImmediate(root)
+        diagnostics.event("menu-window-removed")
         current.disposeComposition()
         artwork?.visibility = View.VISIBLE
         input?.visibility = View.VISIBLE
@@ -123,7 +128,7 @@ internal class OverlayWindows(private val context: Context) : SavedStateRegistry
     fun showPreview(rect: Rect, content: @Composable () -> Unit) {
         if (preview != null) return
         val view = compose(content)
-        addComposeWindow(view, rect, ART_FLAGS)
+        addComposeWindow(view, rect, ART_FLAGS, "Preview")
         preview = view
     }
 
@@ -154,12 +159,12 @@ internal class OverlayWindows(private val context: Context) : SavedStateRegistry
         setContent(content)
     }
 
-    private fun addComposeWindow(root: View, rect: Rect, flags: Int) {
+    private fun addComposeWindow(root: View, rect: Rect, flags: Int, title: String) {
         // Compose starts the window recomposer at the attached root, including MenuFrame
         // when the ComposeView is nested inside it.
         root.setViewTreeLifecycleOwner(this)
         root.setViewTreeSavedStateRegistryOwner(this)
-        manager.addView(root, params(rect, flags))
+        manager.addView(root, params(rect, flags, title))
     }
 
     private fun updateRect(view: View, rect: Rect) {
@@ -175,7 +180,7 @@ internal class OverlayWindows(private val context: Context) : SavedStateRegistry
     }
 
     @SuppressLint("RtlHardcoded") // Coordinates are relative to the visual left of the display.
-    private fun params(rect: Rect, flags: Int) = WindowManager.LayoutParams(
+    private fun params(rect: Rect, flags: Int, title: String) = WindowManager.LayoutParams(
         rect.width(),
         rect.height(),
         WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -187,12 +192,14 @@ internal class OverlayWindows(private val context: Context) : SavedStateRegistry
         y = rect.top
         fitInsetsTypes = 0
         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        setTitle("ThumbNav:$title")
     }
 
     private class InputView(
         context: Context,
         private val receive: (MotionEvent) -> Boolean,
         private val onCaptureLost: () -> Unit,
+        private val diagnostics: OverlayDiagnostics,
     ) : View(context) {
         init {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -206,7 +213,18 @@ internal class OverlayWindows(private val context: Context) : SavedStateRegistry
 
         override fun onWindowVisibilityChanged(visibility: Int) {
             super.onWindowVisibilityChanged(visibility)
+            diagnostics.event(if (visibility == VISIBLE) "touch-window-visible" else "touch-window-hidden")
             if (visibility != VISIBLE) onCaptureLost()
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            diagnostics.event("touch-window-attached")
+        }
+
+        override fun onDetachedFromWindow() {
+            diagnostics.event("touch-window-detached")
+            super.onDetachedFromWindow()
         }
     }
 
