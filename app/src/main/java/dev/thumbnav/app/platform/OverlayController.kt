@@ -49,6 +49,7 @@ import dev.thumbnav.app.ui.FloatingBall
 import dev.thumbnav.app.ui.QuickMenu
 import dev.thumbnav.app.ui.VirtualBoundsPreview
 import java.io.IOException
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -75,9 +76,11 @@ internal class OverlayController(
     private val displays = service.getSystemService(DisplayManager::class.java)
     private val power = service.getSystemService(PowerManager::class.java)
     private val keyguard = service.getSystemService(KeyguardManager::class.java)
+    private val wakeRecovery = OverlayWakeRecovery()
 
     private var prefs by mutableStateOf(DefaultPrefs)
     private var loaded = false
+    private var destroyed = false
     private var geometry: OverlayGeometry? = null
     private var docking: DockingLayout? = null
     private var landscape = false
@@ -112,11 +115,12 @@ internal class OverlayController(
     }
     private val dim = Runnable { idle = true }
     private val menuFallback = Runnable { completeMenu() }
+    private val wakeCheck = Runnable { synchronize(WakeSignal.RECHECK) }
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
-            if (displayId == Display.DEFAULT_DISPLAY) synchronize()
+            if (displayId == Display.DEFAULT_DISPLAY) synchronize(WakeSignal.DISPLAY_CHANGED)
         }
     }
     private val screenReceiver = object : BroadcastReceiver() {
@@ -124,31 +128,42 @@ internal class OverlayController(
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     diagnostics.event("screen-off")
-                    diagnostics.gate("overlay-screen-off")
-                    clearWindows()
+                    synchronize(WakeSignal.SCREEN_OFF)
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     diagnostics.event("screen-on")
-                    synchronize()
-                }
-                Intent.ACTION_USER_PRESENT -> {
-                    diagnostics.event("user-present")
-                    synchronize()
+                    synchronize(WakeSignal.SCREEN_ON)
                 }
             }
         }
     }
+    private val unlockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != Intent.ACTION_USER_PRESENT) return
+            diagnostics.event("user-present")
+            synchronize(WakeSignal.USER_PRESENT)
+        }
+    }
 
     init {
-        displays.registerDisplayListener(displayListener, handler)
+        displays.registerDisplayListener(
+            service.mainExecutor,
+            DisplayManager.EVENT_TYPE_DISPLAY_CHANGED or DisplayManager.EVENT_TYPE_DISPLAY_STATE,
+            displayListener,
+        )
         service.registerReceiver(
             screenReceiver,
             IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
-                addAction(Intent.ACTION_USER_PRESENT)
             },
             Context.RECEIVER_NOT_EXPORTED,
+        )
+        // USER_PRESENT is protected. Keep it separate so privileged System UI senders can reach it.
+        service.registerReceiver(
+            unlockReceiver,
+            IntentFilter(Intent.ACTION_USER_PRESENT),
+            Context.RECEIVER_EXPORTED,
         )
         scope.launch {
             store.prefs.collect {
@@ -170,19 +185,35 @@ internal class OverlayController(
     }
 
     fun destroy() {
+        destroyed = true
         scope.cancel()
         displays.unregisterDisplayListener(displayListener)
         service.unregisterReceiver(screenReceiver)
+        service.unregisterReceiver(unlockReceiver)
+        handler.removeCallbacks(wakeCheck)
         clearWindows()
         windows.destroy()
     }
 
-    private fun synchronize() {
+    private fun synchronize(signal: WakeSignal = WakeSignal.OTHER) {
+        if (destroyed) return
+        val display = displays.getDisplay(Display.DEFAULT_DISPLAY)
+        val wake = wakeRecovery.update(
+            signal = signal,
+            nowMs = SystemClock.uptimeMillis(),
+            displayOn = display?.state == Display.STATE_ON,
+            interactive = power.isInteractive,
+            keyguardShowing = keyguard.isKeyguardLocked,
+            displayRequested = loaded && prefs.enabled,
+        )
+        handler.removeCallbacks(wakeCheck)
+        wake.nextCheckMs?.let { handler.postAtTime(wakeCheck, it) }
+
         val unavailable = when {
             !loaded -> "overlay-preferences-loading"
             !prefs.enabled -> "overlay-disabled"
-            !power.isInteractive -> "overlay-screen-off"
-            keyguard.isKeyguardLocked -> "overlay-keyguard-showing"
+            wake.gate == ScreenGate.OFF -> "overlay-screen-off"
+            wake.gate == ScreenGate.KEYGUARD_SHOWING -> "overlay-keyguard-showing"
             else -> null
         }
         if (unavailable != null) {
@@ -198,7 +229,7 @@ internal class OverlayController(
         }
         diagnostics.gate("overlay-eligible")
         val landscapeNow = service.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val rotationNow = displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: -1
+        val rotationNow = display?.rotation ?: -1
         val placement = if (landscapeNow) prefs.landscape else prefs.portrait
         val sameViewport = geometryNow == geometry && landscapeNow == landscape && rotationNow == rotation
         if (sameViewport && placement == lastPlacement && prefs.touchDp == layoutTouchDp) return
@@ -219,6 +250,7 @@ internal class OverlayController(
         completeMenu(runAction = false)
         windows.hidePreview()
         pendingPosition = null
+        val restoringWindows = geometry == null
         this.geometry = geometryNow
         landscape = landscapeNow
         rotation = rotationNow
@@ -245,6 +277,7 @@ internal class OverlayController(
                     FloatingBall(prefs, direction, phase == GesturePhase.DRAGGING, idle, pull.x, pull.y)
                 }
             }
+            if (restoringWindows) diagnostics.event("overlay-restored-${signal.name.lowercase(Locale.ROOT)}")
             touchActivityEnded()
             updatePreview(BoundsPreviewRequest.placement.value)
         } catch (_: WindowManager.BadTokenException) {
