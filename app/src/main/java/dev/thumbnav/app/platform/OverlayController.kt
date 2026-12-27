@@ -73,7 +73,7 @@ internal class OverlayController(
 ) {
     private val windows = OverlayWindows(service, diagnostics)
     private val tracker = GestureTracker()
-    private val actions = SystemActions(service)
+    private val actions = SystemActions(service, diagnostics)
     private val store = PrefsStore(service)
     private val handler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

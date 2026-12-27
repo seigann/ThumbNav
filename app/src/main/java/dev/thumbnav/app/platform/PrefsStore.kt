@@ -1,6 +1,7 @@
 package dev.thumbnav.app.platform
 
 import android.content.Context
+import android.os.Build
 import androidx.datastore.core.DataMigration
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
@@ -53,6 +54,7 @@ internal object DoubleTapMigration : DataMigration<Preferences> {
 
 internal class PrefsStore(context: Context) {
     private val store = context.applicationContext.thumbNavDataStore
+    private val searchByDefault = Build.MODEL == "TB323FU"
 
     val prefs: Flow<Prefs> = store.data
         .retryWhen { cause, _ ->
@@ -60,7 +62,7 @@ internal class PrefsStore(context: Context) {
             delay(1.seconds)
             true
         }
-        .map(::decodePrefs)
+        .map { decodePrefs(it, searchByDefault) }
 
     suspend fun toggleEnabled() {
         store.edit { it[Keys.enabled] = !(it[Keys.enabled] ?: DefaultPrefs.enabled) }
@@ -95,17 +97,26 @@ internal class PrefsStore(context: Context) {
                 val fallback = DefaultPrefs.bindings.getValue(slot)
                 val old = before.bindings[slot] ?: fallback
                 val new = after.bindings[slot] ?: fallback
-                if (old != new) {
-                    val binding = new.normalized()
-                    values[Keys.kinds.getValue(slot)] = binding.kind.name
-                    values[Keys.packages.getValue(slot)] = binding.packageName
-                }
+                if (old != new) values.writeBinding(slot, new)
             }
         }
     }
 }
 
-internal fun decodePrefs(values: Preferences): Prefs {
+internal fun MutablePreferences.writeBinding(slot: Slot, binding: Binding) {
+    // Keep the original down binding readable by 0.2 when the trial search is selected.
+    if (binding.kind == ActionKind.SEARCH_APPS) {
+        require(slot == Slot.SWIPE_DOWN)
+        this[Keys.searchDownOverride] = true
+        return
+    }
+    if (slot == Slot.SWIPE_DOWN) remove(Keys.searchDownOverride)
+    val stored = binding.normalized()
+    this[Keys.kinds.getValue(slot)] = stored.kind.name
+    this[Keys.packages.getValue(slot)] = stored.packageName
+}
+
+internal fun decodePrefs(values: Preferences, searchByDefault: Boolean = false): Prefs {
     val defaults = DefaultPrefs
     return Prefs(
         enabled = values[Keys.enabled] ?: defaults.enabled,
@@ -117,11 +128,13 @@ internal fun decodePrefs(values: Preferences): Prefs {
         haptics = values[Keys.haptics] ?: defaults.haptics,
         bindings = Slot.entries.associateWith { slot ->
             val kindName = values[Keys.kinds.getValue(slot)]
-            val kind = ActionKind.entries.firstOrNull { it.name == kindName }
-            if (kind == null) {
-                defaults.bindings.getValue(slot)
-            } else {
-                Binding(kind, values[Keys.packages.getValue(slot)].orEmpty()).normalized()
+            val useTrialSearch = slot == Slot.SWIPE_DOWN &&
+                (values[Keys.searchDownOverride] == true || (searchByDefault && kindName == null))
+            val kind = ActionKind.entries.firstOrNull { it.name == kindName && it != ActionKind.SEARCH_APPS }
+            when {
+                useTrialSearch -> Binding(ActionKind.SEARCH_APPS)
+                kind == null -> defaults.bindings.getValue(slot)
+                else -> Binding(kind, values[Keys.packages.getValue(slot)].orEmpty()).normalized()
             }
         },
     )
@@ -129,6 +142,7 @@ internal fun decodePrefs(values: Preferences): Prefs {
 
 private object Keys {
     val enabled = booleanPreferencesKey("enabled")
+    val searchDownOverride = booleanPreferencesKey("trial_search_down")
     val ballDp = intPreferencesKey("ball_dp")
     val touchDp = intPreferencesKey("touch_dp")
     val idleAlpha = floatPreferencesKey("idle_alpha")

@@ -506,8 +506,15 @@ private fun BindingPicker(
                             ) { onSelect(Binding(ActionKind.APP, app.packageName)) }
                         }
                     } else {
-                        items(ActionKind.entries, key = { it.name }) { kind ->
-                            PickerRow(if (kind == ActionKind.NONE) slot.emptyTitle() else kind.title(), binding.kind == kind) {
+                        val options = ActionKind.entries.filter { it != ActionKind.SEARCH_APPS || slot == Slot.SWIPE_DOWN }
+                        items(options, key = { it.name }) { kind ->
+                            PickerRow(
+                                if (kind == ActionKind.NONE) slot.emptyTitle() else kind.title(),
+                                binding.kind == kind,
+                                secondary = if (kind == ActionKind.SEARCH_APPS) {
+                                    "打开系统应用搜索入口。键盘未出现时可点搜索框。支持情况取决于设备桌面。"
+                                } else null,
+                            ) {
                                 if (kind == ActionKind.APP) choosingApp = true
                                 else onSelect(Binding(kind))
                             }

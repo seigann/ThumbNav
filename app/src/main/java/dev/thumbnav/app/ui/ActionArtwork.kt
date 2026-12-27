@@ -27,6 +27,7 @@ internal fun ActionKind.title(): String = when (this) {
     ActionKind.RECENTS -> "最近任务"
     ActionKind.QUICK_SETTINGS -> "控制中心"
     ActionKind.APP -> "打开应用"
+    ActionKind.SEARCH_APPS -> "搜索应用"
 }
 
 internal fun Binding.title(appLabels: Map<String, String>): String =
@@ -86,6 +87,10 @@ internal fun DrawScope.drawActionGlyph(
             drawCircle(color, 2.1f * unit, point(9f, 6f))
             drawCircle(color, 2.1f * unit, point(15f, 12f))
             drawCircle(color, 2.1f * unit, point(10f, 18f))
+        }
+        ActionKind.SEARCH_APPS -> {
+            drawCircle(color, 5.8f * unit, point(10.5f, 10.5f), style = stroke)
+            line(14.7f, 14.7f, 20f, 20f)
         }
         ActionKind.APP -> {
             if (appIcon != null) {

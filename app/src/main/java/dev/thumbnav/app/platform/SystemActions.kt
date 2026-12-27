@@ -52,12 +52,19 @@ internal fun Context.launchableIcons(packages: Set<String>): Map<String, ImageBi
     }
 }
 
-internal class SystemActions(private val service: AccessibilityService) {
+internal class SystemActions(
+    private val service: AccessibilityService,
+    private val diagnostics: OverlayDiagnostics,
+) {
     fun execute(binding: Binding) {
         val global = when (binding.kind) {
             ActionKind.NONE -> return
             ActionKind.APP -> {
                 if (!openApp(binding.packageName)) service.message(R.string.app_unavailable)
+                return
+            }
+            ActionKind.SEARCH_APPS -> {
+                searchApps()
                 return
             }
             ActionKind.BACK -> AccessibilityService.GLOBAL_ACTION_BACK
@@ -71,6 +78,20 @@ internal class SystemActions(private val service: AccessibilityService) {
                 else R.string.action_unavailable,
             )
         }
+    }
+
+    private fun searchApps() {
+        val action = AccessibilityService.GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS
+        val available = service.systemActions.any { it.id == action }
+        val performed = available && service.performGlobalAction(action)
+        diagnostics.event(
+            when {
+                performed -> "app-search-action-accepted"
+                available -> "app-search-action-rejected"
+                else -> "app-search-action-unavailable"
+            },
+        )
+        if (!performed) service.message(R.string.app_search_unavailable)
     }
 
     private fun openApp(packageName: String): Boolean {
