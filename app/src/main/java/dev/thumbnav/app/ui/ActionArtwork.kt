@@ -14,22 +14,26 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import dev.thumbnav.app.R
 import dev.thumbnav.app.model.ActionKind
 import dev.thumbnav.app.model.Binding
 import kotlin.math.roundToInt
 
+@Composable
 internal fun ActionKind.title(): String = when (this) {
-    ActionKind.NONE -> "未设置"
-    ActionKind.BACK -> "返回"
-    ActionKind.HOME -> "主屏幕"
-    ActionKind.RECENTS -> "最近任务"
-    ActionKind.QUICK_SETTINGS -> "控制中心"
-    ActionKind.APP -> "打开应用"
-    ActionKind.SEARCH_APPS -> "搜索应用"
+    ActionKind.NONE -> stringResource(R.string.action_none)
+    ActionKind.BACK -> stringResource(R.string.action_back)
+    ActionKind.HOME -> stringResource(R.string.action_home)
+    ActionKind.RECENTS -> stringResource(R.string.action_recents)
+    ActionKind.QUICK_SETTINGS -> stringResource(R.string.action_quick_settings)
+    ActionKind.APP -> stringResource(R.string.action_app)
+    ActionKind.SEARCH_APPS -> stringResource(R.string.action_search_apps)
 }
 
+@Composable
 internal fun Binding.title(appLabels: Map<String, String>): String =
     if (kind == ActionKind.APP) appLabels[packageName] ?: kind.title() else kind.title()
 

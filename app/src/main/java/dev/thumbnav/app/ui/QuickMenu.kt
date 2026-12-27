@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.thumbnav.app.R
 import dev.thumbnav.app.model.ActionKind
 import dev.thumbnav.app.model.AppChoice
 import dev.thumbnav.app.model.Prefs
@@ -154,6 +156,8 @@ fun QuickMenu(
         }
     }
     val labels = remember(apps) { apps.associate { it.packageName to it.label } }
+    val pinLabel = stringResource(R.string.pin_button)
+    val closeLabel = stringResource(R.string.close_menu)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxSize().pointerInput(Unit) {
@@ -229,7 +233,7 @@ fun QuickMenu(
                             color = Color.White,
                             fontSize = (12f * fit).sp,
                             lineHeight = (15f * fit).sp,
-                            maxLines = 1,
+                            maxLines = if (binding.kind == ActionKind.QUICK_SETTINGS) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
                         )
@@ -246,7 +250,7 @@ fun QuickMenu(
                             role = Role.Checkbox,
                             onValueChange = { onTogglePinned() },
                         )
-                        .semantics { contentDescription = "固定小白点" },
+                        .semantics { contentDescription = pinLabel },
                     contentAlignment = Alignment.Center,
                 ) {
                     if (pinned) Box(Modifier.fillMaxSize().background(Color(0x2065EDCA), CircleShape))
@@ -262,7 +266,7 @@ fun QuickMenu(
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = .13f))
                         .clickable(enabled = canDismiss, role = Role.Button) { dismissOutside() }
-                        .semantics { contentDescription = "关闭菜单" },
+                        .semantics { contentDescription = closeLabel },
                     contentAlignment = Alignment.Center,
                 ) {
                     ActionGlyph(null, Modifier.size(23.dp * fit))
